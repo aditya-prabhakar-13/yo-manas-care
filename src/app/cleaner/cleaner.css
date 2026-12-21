@@ -1,0 +1,19 @@
+/* Cleaner-only styles (REQ-47, NFR-12). Imported only by src/app/cleaner/layout.tsx, so the boarder /cleaning budget never pays for them.
+   Every selector starts with .cl-; tokens only; touch targets at least 48px (DESIGN.md). */
+.cl-root .nav a{min-height:48px;gap:var(--space-2xs)}
+.cl-days{display:flex;flex-wrap:wrap;gap:var(--space-xs);margin-bottom:var(--space-md)}
+.cl-days a{display:inline-flex;align-items:center;min-height:48px;padding:0 var(--space-md);border-radius:var(--radius-pill);box-shadow:var(--edge);font-weight:700;text-decoration:none;color:var(--color-ink)}
+.cl-days a[aria-current="page"]{background:var(--color-ink);color:var(--color-paper)}
+.cl-list{display:flex;flex-direction:column;gap:var(--space-sm);margin:0;padding:0;list-style:none}
+.cl-item{background:var(--color-paper-3);border-radius:var(--radius-card);box-shadow:var(--shadow-card);min-width:0}
+.cl-item>summary{display:flex;align-items:center;gap:var(--space-sm);min-height:56px;padding:var(--space-xs) var(--space-md);list-style:none;cursor:pointer;font-weight:700}
+.cl-item>summary::-webkit-details-marker{display:none}
+.cl-item>summary .tag{margin-left:auto}
+.cl-item[open]>summary{border-bottom:var(--dash)}
+.cl-body{display:flex;flex-direction:column;gap:var(--space-sm);padding:var(--space-md)}
+.cl-calls{display:flex;flex-direction:column;gap:var(--space-xs)}
+.cl-calls .btn{width:100%}
+.cl-confirm{display:flex;flex-direction:column;gap:var(--space-sm);padding:var(--space-md);border:var(--dash);border-radius:var(--radius-card)}
+.cl-slots{display:flex;flex-direction:column;gap:var(--space-xs);margin:0;padding:0;list-style:none}
+.cl-slot{display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-sm);min-height:48px;padding:var(--space-xs) var(--space-md);border-bottom:var(--dash)}
+.cl-slot .tag{margin-left:auto}

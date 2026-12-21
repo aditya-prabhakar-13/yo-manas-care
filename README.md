@@ -9,8 +9,8 @@
 [![Infra Cost](https://img.shields.io/badge/Infra_Cost-$0.00_Zero_Recurring-black?style=flat)](#zero-cost-serverless-architecture)
 [![License](https://img.shields.io/badge/License-MIT-black?style=flat)](LICENSE)
 
-> **High-speed, zero-cost mess complaint and canteen ordering management portal engineered for Manas Hostel, Indian Institute of Technology (IIT) Guwahati.**  
-> Built for instant dining-table QR code scanning by hostel boarders, active review and archival by the Services Managing Committee (SMC), and full administrative governance by Hostel Management.
+> **High-speed, zero-cost mess complaint, canteen ordering and room cleaning management portal engineered for Manas Hostel, Indian Institute of Technology (IIT) Guwahati.**  
+> Built for instant dining-table QR code scanning by hostel boarders, active review and archival by the Services Managing Committee (SMC), and full administrative governance by Hostel Management. Since v3.0, boarders also book room cleaning slots that hostel cleaners work through in their own app.
 
 ---
 
@@ -27,22 +27,27 @@
   - [2. SMC Routes (Mess Committee)](#2-smc-routes-mess-committee)
   - [3. Administration Routes (Hostel Authority)](#3-administration-routes-hostel-authority)
   - [3a. Canteen Staff Routes (v2.0)](#3a-canteen-staff-routes-v20)
+  - [3b. Cleaner Routes (v3.0)](#3b-cleaner-routes-v30)
   - [4. Streaming Export API Routes](#4-streaming-export-api-routes)
 - [Route-by-Route Deep Dive](#-route-by-route-deep-dive)
   - [Boarder Route Specifications](#boarder-route-specifications)
   - [SMC Route Specifications](#smc-route-specifications)
   - [Admin Route Specifications](#admin-route-specifications)
+  - [Room Cleaning Route Specifications (v3.0)](#room-cleaning-route-specifications-v30)
   - [API Export Specifications](#api-export-specifications)
-- [Database Schema (14 PostgreSQL Tables)](#-database-schema-14-postgresql-tables)
+- [Database Schema (20 PostgreSQL Tables)](#-database-schema-20-postgresql-tables)
   - [Entity Relationship Diagram](#entity-relationship-diagram)
   - [Schema Definitions & Snapshot Immutability](#schema-definitions--snapshot-immutability)
+  - [v3.0 Room Cleaning Tables](#v30-room-cleaning-tables-6-new-20-total)
 - [Security Architecture & Hardening](#-security-architecture--hardening)
 - [Design System & Performance Budget](#-design-system--performance-budget)
 - [Core Business Logic & Algorithms](#-core-business-logic--algorithms)
+  - [4. Room Cleaning Rules (v3.0)](#4-room-cleaning-rules-v30)
 - [Repository Structure](#-repository-structure)
 - [Environment Variables Reference](#-environment-variables-reference)
 - [Local Setup & Development](#-local-setup--development)
 - [Testing & Quality Assurance](#-testing--quality-assurance)
+  - [Database Proof Harness (not part of npm test)](#database-proof-harness-not-part-of-npm-test)
 - [Production Deployment Runbook](#-production-deployment-runbook)
 - [Credits & License](#-credits--license)
 
@@ -60,6 +65,11 @@ The **Manas Mess Complaint Portal** provides a frictionless table-side feedback 
 1. **Boarders** scan an acrylic QR standee on their dining table, log in frictionlessly using their Block, Room, and Roll number, and submit verified complaints in under 15 seconds.
 2. **SMC Representatives** inspect an active, Reddit-style complaint feed filtered by meal in real time during dining hours.
 3. **Hostel Administrators** govern the system with bulk CSV/XLSX roster delta synchronization, Gala Dinner schedule overrides, moderation controls, immutable audit logging, and serverless Excel/PDF export pipelines.
+
+### Three services, one sign-in
+After signing in, a boarder picks a service on the home chooser at `/`: **Mess Feedback** (v1.0), **Canteen Ordering** (v2.0) or **Room Cleaning** (v3.0).
+
+**Room Cleaning (v3.0)**: boarders book a 20-minute cleaning slot for their room. Cleaners work through a To-Do list in their own installable app (PWA) at `/cleaner`. When a cleaner marks a job done, one occupant approves it, or the SMC resolves it if nobody does. A room can book again 14 days after its last completed cleaning. Boarders and cleaners get in-app notifications (no SMS or push).
 
 ---
 
@@ -104,36 +114,45 @@ flowchart TD
     end
 
     subgraph AppRouter["Next.js 15 App Router Server Layer"]
-        AuthCheck -->|Boarder Cookie| BoarderApp["Boarder Routes (/ , /feedback , /login , /done , /canteen/*)"]
-        AuthCheck -->|SMC Cookie| SmcApp["SMC Routes (/smc/*)"]
-        AuthCheck -->|Admin Cookie| AdminApp["Admin Routes (/admin/*)"]
+        AuthCheck -->|Boarder Cookie| BoarderApp["Boarder Routes (/ , /feedback , /login , /done , /canteen/* , /cleaning/*)"]
+        AuthCheck -->|SMC Cookie| SmcApp["SMC Routes (/smc/* , /smc/cleaning)"]
+        AuthCheck -->|Admin Cookie| AdminApp["Admin Routes (/admin/* , /admin/cleaning/*)"]
+        AuthCheck -->|cleaner_session Cookie| CleanerApp["Cleaner PWA (/cleaner/*, manifest-cleaner.json)"]
         AuthCheck -->|Export Query| Exporters["Streaming Export APIs (/api/*)"]
     end
 
     subgraph LogicLayer["Server Actions & Business Logic"]
         BoarderApp --> SA_Complaint["submitComplaintAction"]
         BoarderApp --> SA_BAuth["loginBoarderAction"]
-        SmcApp --> SA_SMC["loginSmcAction"]
+        BoarderApp --> SA_Clean["book / cancel / approve cleaning"]
+        SmcApp --> SA_SMC["loginSmcAction + Cleaned / Cancel cleaning"]
         AdminApp --> SA_Roster["roster & delta engine"]
         AdminApp --> SA_Mod["moderation & lockouts"]
+        CleanerApp --> SA_Cleaner["activate / done / deny / slot blocks"]
         Exporters --> DocGen["SheetJS (XLSX) + PDFKit (PDF)"]
     end
 
     subgraph DatabaseLayer["Neon Serverless PostgreSQL"]
         SA_Complaint --> Neon["@neondb/serverless (HTTP Pool)"]
         SA_BAuth --> Neon
+        SA_Clean --> Neon
         SA_SMC --> Neon
         SA_Roster --> Neon
         SA_Mod --> Neon
+        SA_Cleaner --> Neon
         DocGen --> Neon
         Neon --> Drizzle["Drizzle ORM Engine"]
-        Drizzle --> Tables[(14 Relational Tables)]
+        Drizzle --> Tables[(20 Relational Tables)]
     end
 ```
 
+**The cleaner plane (v3.0).** Cleaners sign in at `/cleaner/login` and get their own `cleaner_session` cookie, separate from the boarder, SMC, admin and canteen cookies. The cleaner app under `/cleaner` is its own installable PWA with its own manifest, [`public/manifest-cleaner.json`](public/manifest-cleaner.json) (start URL, scope and id are all `/cleaner`), so it opens straight to the To-Do list.
+
+**No interactive transactions.** The production driver is `drizzle-orm/neon-http`, which does not support interactive transactions (`db.transaction`). Every write is therefore a single guarded SQL statement (for example `INSERT … SELECT … WHERE` or `UPDATE … WHERE status IN (…) RETURNING`, with related audit, event and notification rows chained in the same statement by CTE), backed by unique and partial unique indexes. Where two statements must run together, such as taking a slot lock and then booking, they go in one non-interactive `db.batch`.
+
 ### Anti-Abuse & Rate Limiting State Machine
 
-All abuse protection runs entirely inside PostgreSQL transactions without requiring Redis or in-memory caches:
+All abuse protection runs in PostgreSQL itself, using indexed tables and single guarded SQL statements, without requiring Redis or in-memory caches:
 
 ```mermaid
 stateDiagram-v2
@@ -185,7 +204,7 @@ timeline
 
 ## 🗺️ Complete Route Directory
 
-The application partitions functionality into **four authenticated user planes** (Boarder, SMC, Admin and, since v2.0, Canteen Staff) and **two streaming export endpoints**:
+The application partitions functionality into **five authenticated user planes** (Boarder, SMC, Admin, Canteen Staff since v2.0 and Cleaner since v3.0) and **two streaming export endpoints**:
 
 ```
                                   ┌─────────────────────────────┐
@@ -203,15 +222,22 @@ The application partitions functionality into **four authenticated user planes**
 │  • / (Home Chooser)           │  • /smc/complaints (Feed) │  • /admin (Dashboard)       │
 │  • /feedback (Complaint Form) │  • /smc/archive (Monthly) │  • /admin/roster (CSV/XLSX) │
 │  • /done (Confirmation)       │  • /smc/forgot (Support)  │  • /admin/smc (Provision)   │
-│  • /canteen (Menu & Cart)     │                           │  • /admin/gala (Scheduler)  │
+│  • /canteen (Menu & Cart)     │  • /smc/cleaning (v3.0)   │  • /admin/gala (Scheduler)  │
 │  • /canteen/checkout          │                           │  • /admin/complaints (Mod)  │
 │  • /canteen/orders (+ /[id])  │                           │  • /admin/logs (Lockouts)   │
-│                               │                           │  • /admin/export (Backups)  │
-│                               │                           │  • /admin/qr (Standees)     │
+│  • /cleaning (v3.0 Booking)   │                           │  • /admin/export (Backups)  │
+│  • /cleaning/notifications    │                           │  • /admin/qr (Standees)     │
 │                               │                           │  • /admin/canteen (Canteen) │
+│                               │                           │  • /admin/cleaning (v3.0)   │
+│                               │                           │    + schedule, bookings,    │
+│                               │                           │    bookings/[id],           │
+│                               │                           │    approvals, slots, audit  │
 ├───────────────────────────────┴───────────────────────────┴─────────────────────────────┤
 │                            Canteen Staff Routes (v2.0)                                  │
 │  • /canteen/login   • /canteen/desk (Live Queue)   • /canteen/history   • /canteen/menu │
+├─────────────────────────────────────────────────────────────────────────────────────────┤
+│                               Cleaner Routes (v3.0)                                     │
+│  • /cleaner/login   • /cleaner (To-Do)   • /cleaner/slots   • /cleaner/notifications    │
 ├─────────────────────────────────────────────────────────────────────────────────────────┤
 │                                Streaming Export API Routes                              │
 │  • GET /api/export/complaints (SMC & Admin Excel / PDF stream)                          │
@@ -230,6 +256,8 @@ The application partitions functionality into **four authenticated user planes**
 | [`/canteen/checkout`](src/app/canteen/checkout/page.tsx) | `GET` | Boarder Session (`boarder_session`) | Order review with pre-filled Block-Room, mobile number and optional delivery note; Pay on Delivery only. |
 | [`/canteen/orders`](src/app/canteen/orders/page.tsx) | `GET` | Boarder Session (`boarder_session`) | The student's own canteen orders and their status. |
 | [`/canteen/orders/[id]`](src/app/canteen/orders/[id]/page.tsx) | `GET` | Boarder Session (`boarder_session`) | Single order detail; the student can cancel while the order is still Placed. |
+| [`/cleaning`](src/app/cleaning/page.tsx) | `GET` | Boarder Session (`boarder_session`) | Room Cleaning (v3.0): the room from the live roster, eligibility or the next eligible date, bookable slots for today + 2 days, the current request (cancel before the slot starts, approve once marked done) and the room's history. |
+| [`/cleaning/notifications`](src/app/cleaning/notifications/page.tsx) | `GET` | Boarder Session (`boarder_session`) | Room Cleaning notifications for the boarder's current room; opening the page marks the listed rows read. |
 
 ### 2. SMC Routes (Mess Committee)
 | Path | Methods | Middleware Guard | Description |
@@ -238,6 +266,7 @@ The application partitions functionality into **four authenticated user planes**
 | [`/smc/complaints`](src/app/smc/complaints/page.tsx) | `GET` | SMC or Admin Session | Real-time complaint feed with meal filtering (`all`, `breakfast`, `lunch`, `snacks`, `dinner`, `gala_dinner`) and 25-item pagination. |
 | [`/smc/archive`](src/app/smc/archive/page.tsx) | `GET` | SMC or Admin Session | Monthly complaint archive grouped chronologically by Month-Year with pagination and export triggers. |
 | [`/smc/forgot`](src/app/smc/forgot/page.tsx) | `GET` | Public | Support contact guidance page for SMC representatives who forgot their credentials. |
+| [`/smc/cleaning`](src/app/smc/cleaning/page.tsx) | `GET` | SMC Session (`smc_session`), active account | Room Cleaning (v3.0): every cleaning awaiting approval, with call links for the booker, the occupants and the cleaners; mark **Cleaned** or **Cancel cleaning** (audited). |
 
 ### 3. Administration Routes (Hostel Authority)
 | Path | Methods | Middleware Guard | Description |
@@ -252,6 +281,13 @@ The application partitions functionality into **four authenticated user planes**
 | [`/admin/export`](src/app/admin/export/page.tsx) | `GET` | Admin Session (`admin_session`) | System data backup panel: download complete unpaginated complaints, roster, audit logs, and security logs in XLSX/PDF. |
 | [`/admin/qr`](src/app/admin/qr/page.tsx) | `GET` | Admin Session (`admin_session`) | Print-ready A4 dining table standee generator featuring centered vector SVG QR code and scan instructions. |
 | [`/admin/canteen`](src/app/admin/canteen/page.tsx) | `GET` | Admin Session (`admin_session`) | Canteen management: create staff accounts (generated password shown once), reset or deactivate them, edit the menu and toggle Open/Closed. |
+| [`/admin/cleaning`](src/app/admin/cleaning/page.tsx) | `GET` | Admin Session (`admin_session`) | Room Cleaning (v3.0) Accounts tab: create cleaner accounts (display name required, phone optional, generated password shown once), reset or deactivate them. |
+| [`/admin/cleaning/schedule`](src/app/admin/cleaning/schedule/page.tsx) | `GET` | Admin Session (`admin_session`) | Cleaning schedule: first slot, day end, working days and booking horizon. Saving writes an audit row; existing requests never change. |
+| [`/admin/cleaning/bookings`](src/app/admin/cleaning/bookings/page.tsx) | `GET` | Admin Session (`admin_session`) | Read-only bookings list filtered by IST date range, room, cleaner and status (Delayed included). |
+| [`/admin/cleaning/bookings/[id]`](src/app/admin/cleaning/bookings/[id]/page.tsx) | `GET` | Admin Session (`admin_session`) | One booking: details, deny reason or SMC note, and the full status event history. |
+| [`/admin/cleaning/approvals`](src/app/admin/cleaning/approvals/page.tsx) | `GET` | Admin Session (`admin_session`) | Read-only view of the cleanings awaiting approval (the same queue the SMC resolves). |
+| [`/admin/cleaning/slots`](src/app/admin/cleaning/slots/page.tsx) | `GET` | Admin Session (`admin_session`) | Slot overview per day: free, booked, disabled and past slots. |
+| [`/admin/cleaning/audit`](src/app/admin/cleaning/audit/page.tsx) | `GET` | Admin Session (`admin_session`) | Room Cleaning audit log (cleaner accounts, schedule changes, SMC decisions), filterable by action. |
 
 ### 3a. Canteen Staff Routes (v2.0)
 | Path | Methods | Middleware Guard | Description |
@@ -260,6 +296,14 @@ The application partitions functionality into **four authenticated user planes**
 | [`/canteen/desk`](src/app/canteen/desk/page.tsx) | `GET` | Canteen Session (`canteen_session`) | Live order queue: refreshes about every 15 s while visible, highlights new orders, beeps after ENABLE SOUND; Accept / Deliver / Reject, Call customer and the Open/Closed switch. |
 | [`/canteen/history`](src/app/canteen/history/page.tsx) | `GET` | Canteen Session (`canteen_session`) | Past orders, 25 per page, with status and IST date filters. |
 | [`/canteen/menu`](src/app/canteen/menu/page.tsx) | `GET` | Canteen Session (`canteen_session`) | Menu editor: add or edit items, full and optional half prices, in-stock and hidden flags. |
+
+### 3b. Cleaner Routes (v3.0)
+| Path | Methods | Middleware Guard | Description |
+|---|---|---|---|
+| [`/cleaner/login`](src/app/cleaner/login/page.tsx) | `GET` | Public (redirects to the To-Do if authenticated) | Cleaner sign-in with an admin-issued username and password. After signing in, the cleaner installs the app from the browser menu. |
+| [`/cleaner`](src/app/cleaner/page.tsx) | `GET` | Cleaner Session (`cleaner_session`), active account | To-Do: the day's requests in slot order with Delayed shown, a call button per occupant, and Active / Done / Cancel booking. Day tabs cover today + 2 days. |
+| [`/cleaner/slots`](src/app/cleaner/slots/page.tsx) | `GET` | Cleaner Session (`cleaner_session`), active account | Slot list per day: disable or re-enable slots hostel-wide (a slot that a request holds cannot be disabled). |
+| [`/cleaner/notifications`](src/app/cleaner/notifications/page.tsx) | `GET` | Cleaner Session (`cleaner_session`), active account | Cleaner notifications (new bookings, boarder cancellations, approvals and SMC completions); opening the page marks the listed rows read. |
 
 ### 4. Streaming Export API Routes
 | Path | Methods | Middleware Guard | Description |
@@ -446,6 +490,48 @@ The application partitions functionality into **four authenticated user planes**
 
 ---
 
+### Room Cleaning Route Specifications (v3.0)
+
+Shared rules for every Room Cleaning page and action:
+- **Lazy expiry sweep**: each cleaning page load and each cleaning action first runs `safeExpirySweep` (a conditional `UPDATE`), which expires Booked or Active requests whose day end has passed. There is no cron. The admin Accounts, Schedule and Audit pages hold no request data and skip it.
+- **Mark on open**: opening a notifications page (`/cleaning/notifications` or `/cleaner/notifications`) marks the listed rows read, up to the newest listed id. Links to it are plain links that are never prefetched, and the nav bell shows the unread count.
+- **No client-supplied identities**: the student, cleaner, SMC and admin ids come from the session, and the room comes from the live roster in SQL. A request id from a form is only a lookup key that the SQL re-checks against the caller's room or role.
+
+#### Boarder: `GET /cleaning` and `GET /cleaning/notifications`
+- **Components**: [`src/app/cleaning/page.tsx`](src/app/cleaning/page.tsx), [`BookingForm.tsx`](src/app/cleaning/BookingForm.tsx), [`RoomStatus.tsx`](src/app/cleaning/RoomStatus.tsx), [`src/app/cleaning/notifications/page.tsx`](src/app/cleaning/notifications/page.tsx)
+- **Guard**: `getVerifiedBoarderSession` (role-checked `boarder_session`). The room is read fresh from the active roster row, never from the 14-day JWT snapshot.
+- **Shown**: the room (for example `B-223`), eligibility or the next eligible date, today + 2 days of bookable slots, the current request with its status (Booked, Delayed, Active, Awaiting approval) and the cleaner's name, and the room's history.
+- **Server Actions** ([`src/actions/cleaning-boarder.ts`](src/actions/cleaning-boarder.ts)):
+  - `bookCleaningSlotAction`: books a slot. The phone is asked at the first booking, saved on `students.phone` and offered as a one-tap choice next time.
+  - `cancelCleaningBookingAction`: either roommate cancels a Booked request before its slot starts.
+  - `approveCleaningAction`: either roommate approves a cleaning that a cleaner marked done; the IP address and user agent are recorded on the status event.
+- **Notifications**: only for the boarder's current room, and never for the boarder's own booking, cancel or approval.
+
+#### Cleaner: `/cleaner/login`, `/cleaner`, `/cleaner/slots`, `/cleaner/notifications`
+- **Components**: [`src/app/cleaner/page.tsx`](src/app/cleaner/page.tsx), [`TodoItem.tsx`](src/app/cleaner/TodoItem.tsx), [`src/app/cleaner/slots/page.tsx`](src/app/cleaner/slots/page.tsx), [`src/app/cleaner/notifications/page.tsx`](src/app/cleaner/notifications/page.tsx), [`src/app/cleaner/login/page.tsx`](src/app/cleaner/login/page.tsx)
+- **Guard**: `getActiveCleaner` (role-checked `cleaner_session` plus a fresh `cleaner_users.is_active` check). A deactivated cleaner's unexpired session stops working at once.
+- **Shown**: a shared pool, so every cleaner sees every request. The To-Do lists the day's requests in slot order with Delayed shown, the room key, the booker's and occupants' names, and a call button per occupant with a phone. **Cleaners never see roll numbers.**
+- **Server Actions** ([`src/actions/cleaner-todo.ts`](src/actions/cleaner-todo.ts), login in [`src/actions/cleaner-auth.ts`](src/actions/cleaner-auth.ts)):
+  - `activateCleaningAction`: marks a Booked request Active, only on its own IST day; that cleaner becomes the assigned cleaner.
+  - `markCleaningDoneAction`: any active cleaner marks an Active job done (recorded as `done_by_cleaner_id`); it then awaits approval.
+  - `denyCleaningAction`: Cancel booking with an optional reason (up to 200 characters, confirmed in a nested step), optionally also closing the slot in the same `db.batch`.
+  - `disableCleaningSlotAction` / `enableCleaningSlotAction`: close or reopen a slot hostel-wide. A slot that a request holds cannot be disabled.
+
+#### SMC: `GET /smc/cleaning`
+- **Component**: [`src/app/smc/cleaning/page.tsx`](src/app/smc/cleaning/page.tsx) & [`PendingItem.tsx`](src/app/smc/cleaning/PendingItem.tsx)
+- **Guard**: `getActiveSmcUser` (role-checked `smc_session` plus a fresh `smc_users.is_active` check); the SQL re-checks that the SMC account is active.
+- **Shown**: every cleaning awaiting approval, oldest Done first, with call links for the booker, the occupants and the cleaners, so the SMC can settle disputes.
+- **Server Actions** ([`src/actions/smc-cleaning.ts`](src/actions/smc-cleaning.ts)): `markCleanedAction` (completes it) and `cancelCleaningBySmcAction` (optional note, no cooldown). Each writes its `audit_log` row in the same statement as the transition.
+
+#### Admin: `GET /admin/cleaning` and its sub-routes
+- **Components**: [`src/app/admin/cleaning/`](src/app/admin/cleaning/) (Accounts, Schedule, Bookings, Booking detail, Pending approvals, Slots, Audit log), linked by [`CleaningTabs.tsx`](src/app/admin/cleaning/CleaningTabs.tsx)
+- **Guard**: `getVerifiedAdminSession` (role-checked `admin_session`).
+- **Shown**: cleaner accounts; the schedule form; bookings filtered by IST date, room, cleaner and status, each with its event history; the pending approvals queue; the per-day slot overview; the cleaning audit log.
+- **Server Actions**: `createCleanerUserAction`, `resetCleanerPasswordAction`, `toggleCleanerStatusAction` ([`src/actions/cleaning-manage.ts`](src/actions/cleaning-manage.ts), all audited) and `updateCleaningScheduleAction` ([`src/actions/cleaning-schedule.ts`](src/actions/cleaning-schedule.ts): one statement that checks the admin is active, saves the settings row and writes an audit row with before and after values).
+- **Read-only oversight**: admins cannot complete, cancel or bypass the 14-day rule for a booking.
+
+---
+
 ### API Export Specifications
 
 #### `GET /api/export/complaints`
@@ -468,7 +554,7 @@ The application partitions functionality into **four authenticated user planes**
 
 ---
 
-## 🗄️ Database Schema (14 PostgreSQL Tables)
+## 🗄️ Database Schema (20 PostgreSQL Tables)
 
 ### Entity Relationship Diagram
 
@@ -566,6 +652,83 @@ erDiagram
         text details
         timestamp created_at
     }
+
+    STUDENTS ||--o{ CLEANING_REQUESTS : "books"
+    CLEANER_USERS ||--o{ CLEANING_REQUESTS : "works"
+    CLEANER_USERS ||--o{ CLEANING_SLOT_BLOCKS : "disables"
+    CLEANING_REQUESTS ||--o{ CLEANING_REQUEST_EVENTS : "history"
+    CLEANING_REQUESTS ||--o{ NOTIFICATIONS : "notifies"
+    STUDENTS ||--o{ NOTIFICATIONS : "receives"
+    CLEANER_USERS ||--o{ NOTIFICATIONS : "receives"
+
+    CLEANER_USERS {
+        serial id PK
+        varchar username UK
+        varchar display_name
+        varchar phone
+        varchar password_hash
+        boolean is_active
+    }
+
+    CLEANING_SETTINGS {
+        integer id PK
+        smallint first_slot_minute
+        smallint day_end_minute
+        smallint working_days_mask
+        smallint horizon_days
+        varchar updated_by
+    }
+
+    CLEANING_SLOT_BLOCKS {
+        serial id PK
+        timestamp slot_start
+        integer disabled_by_cleaner_id FK
+        timestamp disabled_at
+        integer enabled_by_cleaner_id FK
+        timestamp enabled_at
+    }
+
+    CLEANING_REQUESTS {
+        serial id PK
+        varchar room_key
+        integer booked_by_student_id FK
+        varchar booker_name_snapshot
+        varchar phone
+        timestamp slot_start
+        timestamp slot_end
+        timestamp expires_at
+        varchar status
+        integer assigned_cleaner_id FK
+        integer done_by_cleaner_id FK
+        timestamp done_at
+        integer approved_by_student_id FK
+        integer approved_by_smc_id FK
+        varchar deny_reason
+        varchar smc_note
+    }
+
+    CLEANING_REQUEST_EVENTS {
+        serial id PK
+        integer request_id FK
+        varchar from_status
+        varchar to_status
+        varchar actor_type
+        integer actor_id
+        varchar reason
+        varchar ip_address
+        timestamp created_at
+    }
+
+    NOTIFICATIONS {
+        serial id PK
+        varchar recipient_type
+        integer student_id FK
+        integer cleaner_id FK
+        integer request_id FK
+        varchar kind
+        timestamp read_at
+        timestamp created_at
+    }
 ```
 
 ### Schema Definitions & Snapshot Immutability
@@ -588,7 +751,7 @@ Defined in [`src/db/schema.ts`](src/db/schema.ts):
 9. **`audit_log`**: Immutable forensic log of all administrative actions.
 
 #### v2.0 canteen tables (5 new → 14 total)
-The ER diagram above shows the 9 v1.0 tables. v2.0 (migrations `0001`–`0003` in [`drizzle/`](drizzle/)) adds:
+The ER diagram above shows the 9 v1.0 tables and the 6 v3.0 cleaning tables. v2.0 (migrations `0001`–`0003` in [`drizzle/`](drizzle/)) adds:
 
 10. **`canteen_users`**: Canteen staff accounts created by an admin (unique `username`, bcrypt hash, `is_active`).
 11. **`menu_items`**: Menu with `name`, `category`, full `price`, optional `half_price`, and `in_stock` / `is_hidden` flags.
@@ -597,6 +760,20 @@ The ER diagram above shows the 9 v1.0 tables. v2.0 (migrations `0001`–`0003` i
 14. **`canteen_order_items`**: Order lines with the item name and unit price snapshotted at placement, quantity and `portion` (`half` / `full`).
 
 Plus the nullable **`students.phone`** column (the mobile number remembered from checkout).
+
+#### v3.0 Room Cleaning Tables (6 new, 20 total)
+v3.0 (migration [`drizzle/0004_cleaning_v3.sql`](drizzle/0004_cleaning_v3.sql), additive only) adds:
+
+15. **`cleaner_users`**: Cleaner accounts created by an admin: unique lowercase `username`, required `display_name` (shown to boarders and the SMC), optional 10-digit `phone` (shown to the SMC), bcrypt hash and `is_active`.
+16. **`cleaning_settings`**: The admin-configurable schedule in a single row (CHECK `id = 1`): first slot and day end in minutes after IST midnight (defaults 660 = 11:00 AM and 1050 = 5:30 PM, CHECK that at least one 20-minute slot fits), a working-days bitmask (CHECK 1 to 127) and the booking horizon (CHECK 0 to 13 days). A missing row means the code defaults apply.
+17. **`cleaning_slot_blocks`**: Slots disabled hostel-wide by a cleaner. Re-enabling sets `enabled_at` and `enabled_by_cleaner_id` instead of deleting, so the history stays; the partial unique index `cleaning_slot_blocks_active_uq` allows one active block per slot.
+18. **`cleaning_requests`**: One row per booking, never deleted. It stores the `room_key`, the booker and a name snapshot, the phone, the slot (CHECK `slot_end = slot_start + 20 minutes`, minute-aligned), `expires_at` (the slot day's end, frozen at booking), the `status` (CHECK one of the 8 statuses), the assigned and done-by cleaners, `done_at` (the cooldown reference), and who approved it (CHECK a completed row has exactly one approver: a student or an SMC member). Two **partial unique indexes** close the booking races:
+    - `cleaning_requests_slot_held_uq` on `slot_start` where the status still holds the slot (anything except `cancelled_by_boarder` and `denied_by_cleaner`): **one held request per slot, hostel-wide**.
+    - `cleaning_requests_room_open_uq` on `room_key` where the status is `booked`, `active` or `pending_approval`: **one open request per room**.
+19. **`cleaning_request_events`**: Append-only status history: from and to status, the actor type (CHECK `boarder`, `cleaner`, `smc` or `system`, with no actor id only for `system`), an optional reason, and the IP address and user agent of boarder approvals. Rows are only ever inserted, in the same statement as the transition they record.
+20. **`notifications`**: Per-recipient in-app notifications for boarders and cleaners (CHECK exactly one of `student_id` or `cleaner_id`, matching `recipient_type`). `read_at` is null while unread; partial indexes on the unread rows keep the bell counts cheap. The text is rendered from `kind` at read time.
+
+**Room key normalisation.** There is no rooms table. A room is identified by `room_key = UPPER(TRIM(block))-UPPER(TRIM(room_number))`, so `b-223 ` and `B-223` are the same room, while `B-223` and `C-223` are different rooms. Occupants are derived live from the active roster. Requests, history and the 14-day cooldown belong to the room key, so they survive occupant changes.
 
 ---
 
@@ -616,16 +793,26 @@ Permissions-Policy: camera=(), microphone=(), geolocation=(), browsing-topics=()
 ```
 
 ### 2. Session Isolation & Token Security
-- Four separate `HttpOnly`, `SameSite=Lax` cookies:
+- Five separate `HttpOnly`, `SameSite=Lax` cookies:
   - `boarder_session` (14 days)
   - `smc_session` (7 days)
   - `admin_session` (24 hours)
   - `canteen_session` (7 days, v2.0)
+  - `cleaner_session` (7 days, v3.0)
 - Signed using **Jose JWT** (`HS256`) with a 64-character secret.
 - Session tokens **do not slide**, closing session fixation attack vectors.
 - Production environment enforces `Secure` cookie transmission over HTTPS.
 
 **Role-checked sessions & server-action guards (v2.0).** All four roles share one `JWT_SECRET`, so a valid signature alone does not prove the role. Every session getter in [`src/lib/auth.ts`](src/lib/auth.ts) therefore also checks the `role` claim, and a token placed in another role's cookie (for example a boarder token in `admin_session`) is rejected; existing sessions keep working without a re-login. Every exported server action re-checks its own role guard (`admin-guard`, `boarder-guard`, `canteen-guard`) before touching the database, and [`tests/server-action-guards.test.ts`](tests/server-action-guards.test.ts) audits that no action ships without one.
+
+**Room Cleaning hardening (v3.0).**
+- **Cleaner cookie and role-checked getters**: the cleaner role has its own `cleaner_session` cookie and role-checked getter (`getCleanerSession` / `getVerifiedCleanerSession` in [`src/lib/auth.ts`](src/lib/auth.ts)), so a token from any other role is rejected on `/cleaner`, and a cleaner token cannot reach boarder, SMC or admin routes.
+- **Active-account guards**: cleaner and SMC cleaning actions use `getActiveCleaner` ([`src/lib/cleaner-guard.ts`](src/lib/cleaner-guard.ts)) and `getActiveSmcUser` ([`src/lib/smc-guard.ts`](src/lib/smc-guard.ts)), which re-read `is_active` from the database, so a deactivated account is refused even with an unexpired cookie. The SMC decision SQL re-checks it too.
+- **CSRF / origin gate**: the middleware matcher covers `/cleaning`, `/cleaner`, `/smc/cleaning` and `/admin/cleaning` with all their sub-routes, so every new route gets the same cross-origin `403` check on mutations.
+- **Zod on all mutations**: every cleaning server action parses its form input with Zod schemas before touching the database.
+- **No client-supplied identities**: room, student and cleaner ids are never taken from the client. They come from the session and the live roster; a request id is only a lookup key that the SQL re-checks.
+- **Audited decisions**: SMC Cleaned / Cancel cleaning, cleaner account changes and schedule changes all write `audit_log` rows, visible at `/admin/cleaning/audit`.
+- **Never cached**: the service worker ([`public/sw.js`](public/sw.js), cache `smc-complaint-v7`) never caches `/cleaner`, `/cleaning`, `/smc/cleaning` or `/admin/cleaning`, because they show phone numbers and approval IPs.
 
 ### 3. CSRF & Mutation Origin Verification
 All state-modifying requests (`POST`, `PUT`, `PATCH`, `DELETE`) are verified in `src/middleware.ts` by comparing incoming `Origin` and `Host` headers. External cross-origin requests are rejected with `403 Forbidden`.
@@ -663,6 +850,17 @@ The design system lives entirely in [`src/app/globals.css`](src/app/globals.css)
 
 All buttons, inputs, dropdowns, and cards feature sharp 0px corners, high-contrast offset drop shadows, and visual feedback upon `:active` press (`transform: translate(2px, 2px)`).
 
+### Room Cleaning styles and budgets (v3.0)
+`globals.css` is held under **20,000 bytes**, so v3.0 adds no global styles. Cleaning styles are route-scoped instead:
+- [`src/app/cleaning.css`](src/app/cleaning.css) (under 6,144 bytes) is shared cleaning styling, imported by the `/cleaning` and `/cleaner` segment layouts and never by the root layout. Every selector starts with `.cl-`.
+- [`src/app/cleaner/cleaner.css`](src/app/cleaner/cleaner.css) (under 4,096 bytes) holds cleaner-only styles, so they do not count toward the boarder `/cleaning` budget.
+- The admin cleaning pages use the global classes only.
+
+Budgets enforced by [`tests/bundle-performance.test.ts`](tests/bundle-performance.test.ts) (source-byte proxies, as in v1.0 and v2.0):
+- **Boarder, per route**: font + `globals.css` + `cleaning.css` + the route's own files stay under **51,200 bytes** for each `/cleaning` route. The notifications list lives on `/cleaning/notifications` so it does not count against `/cleaning`.
+- **Cleaner**: each `/cleaner` route stays under **64 KB**.
+- **Touch targets**: buttons, inputs, choice pills and the cleaner's nav, day tabs and slot rows are at least **48 px** tall, for use on a phone with one hand.
+
 ---
 
 ## ⚡ Core Business Logic & Algorithms
@@ -689,48 +887,113 @@ Document generation runs completely in-process using standard JavaScript streami
 - **Excel Generation**: [SheetJS](https://sheetjs.com/) builds binary workbook buffers with formatted column widths and header styles in milliseconds.
 - **PDF Generation**: [PDFKit](https://pdfkit.org/) streams clean monochrome tabular layouts directly to Node buffers and `NextResponse`.
 
+### 4. Room Cleaning Rules (v3.0)
+The pure rules live in [`src/lib/cleaning-rules.ts`](src/lib/cleaning-rules.ts) (IST, no imports); the SQL that enforces them is built in [`src/lib/cleaning-sql.ts`](src/lib/cleaning-sql.ts).
+
+**Slots.** Slots are generated from the schedule, not stored: **20 minutes each from 11:00 AM**, and the cleaning day ends at **5:30 PM**, so there are **19 slots** a day (the last is 5:00 to 5:20 PM). Slots run **every day** and can be booked for **today + 2 days**. The first slot, day end, working days and horizon are all admin-configurable at `/admin/cleaning/schedule`. Only disabled slots and requests are stored, so a schedule change never alters an existing request. A slot is bookable only if it is in the horizon, has not started, is not disabled and is not held by another request.
+
+**The 14-day rule (IST).** A room is eligible again from the IST calendar date of its last **Done** + 14 days. For example, a cleaning marked Done on 19 Dec makes any slot from 2 Jan bookable, and the room may pre-book that slot as soon as it enters the horizon. Only **completed** cleanings count: cancelled, denied, expired and SMC-cancelled requests start no cooldown. The cooldown belongs to the room key, so it survives occupant changes. The check runs inside the booking `INSERT`, and it cannot race because a room has at most one open request.
+
+**State machine.** Eight statuses and exactly nine allowed transitions, each with one actor:
+
+```mermaid
+stateDiagram-v2
+    [*] --> booked: boarder books a slot
+    booked --> active: cleaner marks Active (own IST day only)
+    booked --> cancelled_by_boarder: boarder cancels before the slot starts
+    booked --> denied_by_cleaner: cleaner cancels the booking (optional reason)
+    booked --> expired: system, at the day end
+    active --> pending_approval: any active cleaner marks Done
+    active --> expired: system, at the day end
+    pending_approval --> completed: boarder approves
+    pending_approval --> completed: SMC marks Cleaned
+    pending_approval --> cancelled_by_smc: SMC cancels the cleaning
+    completed --> [*]
+    cancelled_by_boarder --> [*]
+    denied_by_cleaner --> [*]
+    expired --> [*]
+    cancelled_by_smc --> [*]
+```
+
+- Every transition is one conditional `UPDATE … WHERE status IN (…) RETURNING` whose allowed from-states are derived from the same transition table, with its status event (and notifications or audit row) inserted in the same statement. Neither a boarder nor a cleaner can cancel an Active request.
+- **Delayed is derived**, not stored: a Booked request whose slot has started without being marked Active is shown as Delayed.
+- **Lazy expiry at 5:30 PM, no cron**: a Booked or Active request that is not marked Done by the day end becomes `expired` through a sweep that runs at the start of every cleaning page load and action. Expiry starts no cooldown. It is the one system exception to "Active cannot be cancelled".
+- **Approval exactly once**: marking Done does not complete a cleaning. Either one occupant approves it, or the SMC marks it Cleaned or cancels it. The guarded `UPDATE` lets only the first of these win; a second attempt changes nothing. Approval leaves `done_at` untouched, so the 14 days count from the Done date.
+- **Concurrency**: the five races (two rooms on one slot, roommates booking at once, cancel vs activate, double approval, disable slot vs book) are proven on a local PostgreSQL 17 harness with real concurrent connections (see [Database Proof Harness](#database-proof-harness-not-part-of-npm-test)).
+
 ---
 
 ## 📁 Repository Structure
 
 ```
 manas-mess-complaints/
+├── drizzle/
+│   └── 0004_cleaning_v3.sql        # v3.0 migration: the 6 Room Cleaning tables (additive)
 ├── public/
-│   └── fonts/
-│       └── vt323.woff2             # Self-hosted subsetted font (17.52 KB)
+│   ├── fonts/
+│   │   └── vt323.woff2             # Self-hosted subsetted font (17.52 KB)
+│   ├── manifest-cleaner.json       # v3.0 cleaner PWA manifest (scope /cleaner)
+│   └── sw.js                       # Service worker (cache v7; never caches cleaning pages)
 ├── src/
 │   ├── actions/                    # Next.js Server Actions
 │   │   ├── admin-auth.ts           # Admin login, secondary admin creation
 │   │   ├── admin-smc.ts            # SMC user provisioning & password reset
 │   │   ├── boarder-auth.ts         # Boarder login & session termination
+│   │   ├── cleaner-auth.ts         # v3.0 cleaner login & logout
+│   │   ├── cleaner-todo.ts         # v3.0 cleaner Active / Done / Cancel booking, slot blocks
+│   │   ├── cleaning-boarder.ts     # v3.0 boarder book / cancel / approve
+│   │   ├── cleaning-manage.ts      # v3.0 admin cleaner accounts
+│   │   ├── cleaning-schedule.ts    # v3.0 admin cleaning schedule
 │   │   ├── gala.ts                 # Gala dinner scheduler actions
 │   │   ├── moderation.ts           # Complaint soft-deletion & restoration
 │   │   ├── roster.ts               # Roster parser & atomic delta engine
 │   │   ├── security.ts             # Lockout clearing actions
 │   │   ├── smc-auth.ts             # SMC login & logout actions
+│   │   ├── smc-cleaning.ts         # v3.0 SMC Cleaned / Cancel cleaning
 │   │   └── submit-complaint.ts     # Anti-abuse validation & submission
 │   ├── app/                        # App Router Pages & Layouts
 │   │   ├── admin/                  # Admin console pages
+│   │   │   └── cleaning/           # v3.0 admin cleaning: accounts, schedule, bookings, approvals, slots, audit
 │   │   ├── api/                    # Streaming export endpoints
+│   │   ├── cleaner/                # v3.0 cleaner PWA: login, To-Do, slots, notifications, cleaner.css
+│   │   ├── cleaning/               # v3.0 boarder Room Cleaning and notifications
 │   │   ├── done/                   # Boarder submission confirmation
 │   │   ├── login/                  # Boarder authentication page
 │   │   ├── smc/                    # SMC review feed & archive pages
+│   │   │   └── cleaning/           # v3.0 SMC pending approvals
+│   │   ├── cleaning.css            # v3.0 route-scoped cleaning styles
 │   │   ├── globals.css             # Sticker design tokens, base and components
 │   │   ├── layout.tsx              # Root HTML wrapper with Times New Roman typography
 │   │   └── page.tsx                # Boarder complaint submission form
+│   ├── components/
+│   │   ├── NotificationBell.tsx    # v3.0 bell with unread count
+│   │   └── cleaner/                # v3.0 cleaner live refresh
 │   ├── db/
 │   │   ├── index.ts                # Neon Serverless PostgreSQL connection
-│   │   ├── schema.ts               # 9 Drizzle relational tables
+│   │   ├── schema.ts               # 20 Drizzle relational tables
 │   │   └── seed.ts                 # Sample seed script for development
 │   ├── lib/                        # Core utilities & domain logic
+│   │   ├── admin-cleaning*.ts      # v3.0 admin filters, views and SQL
 │   │   ├── auth.ts                 # Jose JWT signing & cookie helpers
+│   │   ├── cleaner-accounts.ts     # v3.0 cleaner account validation
+│   │   ├── cleaner-guard.ts        # v3.0 getActiveCleaner
+│   │   ├── cleaner-todo*.ts        # v3.0 To-Do ordering and data
+│   │   ├── cleaning-boarder.ts     # v3.0 boarder form parsing and display
+│   │   ├── cleaning-db.ts          # v3.0 booking, eligibility and expiry sweep calls
+│   │   ├── cleaning-notifications.ts # v3.0 notification recipients and copy
+│   │   ├── cleaning-rules.ts       # v3.0 pure IST rules: slots, 14 days, transitions
+│   │   ├── cleaning-sql.ts         # v3.0 guarded SQL builders
 │   │   ├── date-utils.ts           # Asia/Kolkata timezone & cutoffs
 │   │   ├── env-check.ts            # Pre-flight environment diagnostics
 │   │   ├── export.ts               # SheetJS & PDFKit document streaming
 │   │   ├── gala.ts                 # Gala date lookup helper
-│   │   └── qr.ts                   # Resolution-independent vector SVG QR
+│   │   ├── notifications-db.ts     # v3.0 notification lists and mark-read
+│   │   ├── qr.ts                   # Resolution-independent vector SVG QR
+│   │   ├── smc-cleaning*.ts        # v3.0 SMC queue and decisions
+│   │   └── smc-guard.ts            # v3.0 getActiveSmcUser
 │   └── middleware.ts               # Edge security headers & route guards
 ├── tests/                          # Automated test suites (run by `npm test`)
+│   └── db/                         # v3.0 local PostgreSQL proof harness (not in `npm test`)
 ├── drizzle.config.ts               # Drizzle kit schema & migration config
 ├── next.config.ts                  # Next.js framework configuration
 ├── tsconfig.json                   # Strict TypeScript compiler options
@@ -803,6 +1066,7 @@ npm run db:seed
 - `npm run db:generate` is only needed **after you edit `src/db/schema.ts`**: it writes a new migration file to commit. It is never part of a deploy.
 - `npm run db:seed` is for **local development databases only — never run it against production**. It creates sample accounts with known passwords (the canteen one uses `CANTEEN_SEED_PASSWORD` if set, otherwise a dev default).
 - Upgrading an existing v1.0 production deployment to v2.0: follow [DEPLOYMENT.md §6](DEPLOYMENT.md#6-upgrading-an-existing-v10-deployment-to-v20-canteen-ordering).
+- Upgrading an existing v2.0 production deployment to v3.0: follow [DEPLOYMENT.md §7](DEPLOYMENT.md#7-upgrading-an-existing-v20-deployment-to-v30-room-cleaning).
 
 ### 5. Launch Development Server
 ```bash
@@ -863,8 +1127,49 @@ npm run build
 | [`tests/session-roles.test.ts`](tests/session-roles.test.ts) | Role-checked session getters reject cross-role tokens. |
 | [`tests/server-action-guards.test.ts`](tests/server-action-guards.test.ts) | Audit that every exported server action calls its role guard. |
 | [`tests/canteen-validators-zod.test.ts`](tests/canteen-validators-zod.test.ts) | Zod schemas for canteen inputs give the same results as the former hand-written parsers. |
+| [`tests/acceptance-v2.test.ts`](tests/acceptance-v2.test.ts) | The v2.0 Canteen Ordering SPEC success criteria, against real source, validators and built SQL. |
+| [`tests/cleaning-rules.test.ts`](tests/cleaning-rules.test.ts) | v3.0 pure IST rules: slot generation, horizon, the 14-day eligible date, Delayed, and the 9 allowed transitions out of the full status × actor grid. |
+| [`tests/cleaning-schema.test.ts`](tests/cleaning-schema.test.ts) | v3.0 migration `0004_cleaning_v3` is additive only, and the status lists in its SQL predicates match `cleaning-rules.ts`. |
+| [`tests/cleaner-accounts.test.ts`](tests/cleaner-accounts.test.ts) | Cleaner account helpers (username, display name, optional phone, one-time password, audit names) and the pre-DB part of the cleaner guard. |
+| [`tests/cleaner-auth.test.ts`](tests/cleaner-auth.test.ts) | Cleaner session, middleware guards on `/cleaner` and isolation from the boarder, canteen, SMC and admin sessions in both directions. |
+| [`tests/cleaner-pwa.test.ts`](tests/cleaner-pwa.test.ts) | Cleaner PWA manifest (id, start URL and scope `/cleaner`), its layout link, and a service worker that never caches cleaner pages. |
+| [`tests/cleaner-manage.test.ts`](tests/cleaner-manage.test.ts) | Admin create, reset and deactivate of cleaner accounts, with audit rows that never log a secret. |
+| [`tests/cleaning-sql.test.ts`](tests/cleaning-sql.test.ts) | Boarder booking, cancel and expiry sweep SQL builders (guards, partial-index conflicts, bound parameters). |
+| [`tests/cleaning-boarder.test.ts`](tests/cleaning-boarder.test.ts) | Boarder form parsing (slot, phone choice) and the `/cleaning` display helpers. |
+| [`tests/cleaning-boarder-actions.test.ts`](tests/cleaning-boarder-actions.test.ts) | Boarder cleaning data layer and actions: guard first, expiry sweep, no client-supplied ids. |
+| [`tests/cleaning-boarder-pages.test.ts`](tests/cleaning-boarder-pages.test.ts) | `/cleaning`, `/cleaning/notifications` and the home tile: fresh roster room, mark on open, design rules. |
+| [`tests/cleaner-sql.test.ts`](tests/cleaner-sql.test.ts) | Cleaner Active, Done, Cancel booking (with optional close) and slot disable / enable SQL builders. |
+| [`tests/cleaner-todo.test.ts`](tests/cleaner-todo.test.ts) | To-Do ordering, Delayed, day tabs, deny reason (200 characters) and the cleaner date parser. |
+| [`tests/cleaner-todo-actions.test.ts`](tests/cleaner-todo-actions.test.ts) | Cleaner To-Do data layer and actions: active-cleaner guard first, expiry sweep, slot lock batch. |
+| [`tests/cleaner-todo-pages.test.ts`](tests/cleaner-todo-pages.test.ts) | Cleaner pages and assets: guard order, no roll numbers, call links, notifications page and bell. |
+| [`tests/cleaning-notifications.test.ts`](tests/cleaning-notifications.test.ts) | Notification recipients (never the actor), and the notification text for boarders and cleaners. |
+| [`tests/smc-cleaning.test.ts`](tests/smc-cleaning.test.ts) | SMC pending approvals: active-SMC guard, Cleaned / Cancel cleaning SQL with its audit row, page source. |
+| [`tests/cleaning-notify-sql.test.ts`](tests/cleaning-notify-sql.test.ts) | Notification inserts chained into each transition statement, firing exactly when the transition is allowed. |
+| [`tests/notification-bell.test.ts`](tests/notification-bell.test.ts) | The shared notification bell, and that no link prefetches a notifications page (it marks rows read on open). |
+| [`tests/admin-cleaning.test.ts`](tests/admin-cleaning.test.ts) | Admin cleaning helpers: tabs, schedule form schema, bookings filters and audit action filter. |
+| [`tests/admin-cleaning-sql.test.ts`](tests/admin-cleaning-sql.test.ts) | Admin schedule upsert (active-admin check plus before / after audit row) and the bookings and audit queries. |
+| [`tests/admin-cleaning-actions.test.ts`](tests/admin-cleaning-actions.test.ts) | Admin schedule action and admin cleaning data layer: guard first, read-only views. |
+| [`tests/admin-cleaning-schedule-page.test.ts`](tests/admin-cleaning-schedule-page.test.ts) | `/admin/cleaning/schedule` page and form source. |
+| [`tests/admin-cleaning-bookings-page.test.ts`](tests/admin-cleaning-bookings-page.test.ts) | `/admin/cleaning/bookings` and `/admin/cleaning/bookings/[id]` page sources. |
+| [`tests/admin-cleaning-views-page.test.ts`](tests/admin-cleaning-views-page.test.ts) | `/admin/cleaning/approvals`, `/admin/cleaning/slots` and `/admin/cleaning/audit`: read-only, one GET filter form. |
+| [`tests/cleaning-validators-zod.test.ts`](tests/cleaning-validators-zod.test.ts) | Zod schemas for the cleaning inputs (slot, cleaner date, also close, phones) give the same results as the former hand-written parsers. |
+| [`tests/cleaning-transition-sweep.test.ts`](tests/cleaning-transition-sweep.test.ts) | Every transition builder's bound `status IN (…)` guard equals the 9 SPEC transitions, plus a sequential race-pair model. |
+| [`tests/acceptance-v3.test.ts`](tests/acceptance-v3.test.ts) | The 20 v3.0 Room Cleaning acceptance scenarios, V3-1 to V3-20, against real source, rules and built SQL. |
 
-`tests/acceptance-v2.test.ts` (added by Plan 5.7) checks the v2.0 SPEC success criteria.
+### Database Proof Harness (not part of npm test)
+[`tests/db/cleaning-booking.pgcheck.ts`](tests/db/cleaning-booking.pgcheck.ts) runs the real Room Cleaning SQL builders against a real PostgreSQL 17 database. It proves what the `npm test` suites can only check on the SQL text:
+- **Races**: two rooms on one slot, roommates booking at once, cancel vs activate, double approval and disable slot vs book, run on two real concurrent connections with a forced interleaving.
+- **The transition matrix**: every status crossed with every transition builder, where exactly the 9 allowed cells change state.
+- **The admin filters**: the schedule upsert and the bookings and audit filters.
+
+It is not in `npm test`. Run it against a throwaway local cluster with migrations `0000` to `0004` applied:
+```bash
+PGCHECK_PORT=55434 PGCHECK_DB=v3p2 npx tsx tests/db/cleaning-booking.pgcheck.ts
+```
+
+> ⚠ **The harness TRUNCATEs tables** (the cleaning tables, students, admins, SMC users, settings and the audit log). Use it only on a **throwaway local PostgreSQL 17 cluster**, never on a database named by `DATABASE_URL`. The script deletes `DATABASE_URL` from its environment and only connects to `127.0.0.1`.
+
+The races are proven on local PostgreSQL only. The production neon-http path for a lost booking race (`23505` through `db.batch`) is a documented residual risk; see [DEPLOYMENT.md §7](DEPLOYMENT.md#7-upgrading-an-existing-v20-deployment-to-v30-room-cleaning).
 
 ---
 
@@ -875,7 +1180,7 @@ Deploying to production requires zero paid services:
 ### Step 1: Create Neon Database
 1. Create a free project at [neon.tech](https://neon.tech).
 2. Copy the **Pooled connection string** (ends with `-pooler...` and `?sslmode=require`).
-3. Run `npm run db:migrate` locally with this string to create all 14 tables. **Never run `npm run db:seed` against production.**
+3. Run `npm run db:migrate` locally with this string to create all 20 tables. **Never run `npm run db:seed` against production.**
 
 ### Step 2: Deploy to Vercel
 1. Import the repository into [Vercel](https://vercel.com).
@@ -896,6 +1201,10 @@ Deploying to production requires zero paid services:
 4. Provision SMC committee accounts at `/admin/smc`.
 5. Print out the dining table QR standees at `/admin/qr` and place them on mess tables.
 6. Create canteen staff accounts, add the menu and toggle the canteen Open at `/admin/canteen` (it stays Closed until toggled).
+7. Create cleaner accounts at `/admin/cleaning` (the default schedule applies until you change it at `/admin/cleaning/schedule`).
+
+### Upgrading to v3.0 (Room Cleaning)
+For an existing v2.0 deployment, run migration `0004_cleaning_v3` with `npm run db:migrate` against production **before** deploying the v3.0 code; otherwise the cleaning pages fail with Postgres error 42P01 until it runs. v3.0 adds no environment variables. The full upgrade, onboarding, cleaner PWA install, service worker and rollback steps are in [DEPLOYMENT.md §7](DEPLOYMENT.md#7-upgrading-an-existing-v20-deployment-to-v30-room-cleaning).
 
 For full disaster recovery, rolling update, and operational procedures, see [DEPLOYMENT.md](DEPLOYMENT.md).
 

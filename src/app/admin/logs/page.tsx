@@ -38,6 +38,7 @@ const USER_TYPE_LABELS: Record<string, string> = {
   boarder: "Boarder",
   smc: "SMC",
   admin: "Admin",
+  cleaner: "Cleaner",
 };
 
 export default async function AdminLogsPage({ searchParams }: AdminLogsPageProps) {

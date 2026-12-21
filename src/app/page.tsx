@@ -3,6 +3,8 @@ import Link from "next/link";
 import { getBoarderSession } from "@/lib/auth";
 import { logoutBoarderAction } from "@/actions/boarder-auth";
 import { TopBar } from "@/components/TopBar";
+import { countStudentUnread } from "@/lib/notifications-db";
+import { unreadBadge } from "@/lib/cleaning-notifications";
 
 export const dynamic = "force-dynamic";
 
@@ -11,6 +13,7 @@ export default async function HomePage() {
   if (!session) {
     redirect("/login");
   }
+  const unread = await countStudentUnread(session.studentId).catch(() => 0);
 
   return (
     <>
@@ -37,6 +40,12 @@ export default async function HomePage() {
               <h2>CANTEEN FOOD ORDERING</h2>
               <p>Order from the canteen, pay on delivery</p>
             </a>
+
+            <Link href="/cleaning" className="tile">
+              <h2>Room cleaning</h2>
+              <p>Book a slot to get your room cleaned</p>
+              {unreadBadge(unread) && <span className="tag tag-pink">{unreadBadge(unread)}</span>}
+            </Link>
           </div>
         </div>
       </main>

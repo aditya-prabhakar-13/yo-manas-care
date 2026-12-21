@@ -10,6 +10,8 @@ import {
   COOKIE_ADMIN,
   COOKIE_BOARDER,
   COOKIE_CANTEEN,
+  COOKIE_CLEANER,
+  COOKIE_SMC,
 } from "../src/lib/auth";
 import nextConfig from "../next.config.mjs";
 import {
@@ -346,6 +348,208 @@ async function runTests() {
   assert(
     resNoHdr.status === 200,
     `/canteen/desk POST with neither origin nor referer + canteen cookie → 200 (got ${resNoHdr.status})`
+  );
+
+  // Plan 6.1: the [a] to [e] CSRF and role-isolation matrix shared by sections
+  // 6, 7 and 8 (the assertion messages are the ones the 6/7 inline loops used).
+  // `validLabel` words the [d] valid-cookie case.
+  const csrfMatrix = async (route: Route5, validLabel: string) => {
+    const { path, cookie } = route;
+    const who = cookie ? "valid cookie" : "no cookie";
+
+    const resA = await post5(path, withCookie(cookie, { origin: "https://evil.example" }));
+    const jsonA = resA.status === 403 ? await resA.json() : {};
+    assert(
+      resA.status === 403 && typeof jsonA.error === "string" && jsonA.error.includes("Cross-origin"),
+      `${path} [a] POST origin=https://evil.example + ${who} → 403 "Cross-origin" (got ${resA.status})`
+    );
+
+    const resB = await post5(path, withCookie(cookie, { referer: "https://evil.example/x" }));
+    assert(
+      resB.status === 403,
+      `${path} [b] POST referer=https://evil.example/x (no origin) + ${who} → 403 (got ${resB.status})`
+    );
+
+    const resC = await post5(path, withCookie(cookie, { origin: "null" }));
+    assert(
+      resC.status === 403,
+      `${path} [c] POST origin="null" + ${who} → 403 (got ${resC.status})`
+    );
+
+    const resD = await post5(path, withCookie(cookie, { origin: ORIGIN5 }));
+    if (cookie) {
+      assert(
+        resD.status === 200,
+        `${path} [d] same-origin POST + ${validLabel} → 200 (got ${resD.status})`
+      );
+    } else {
+      assert(
+        resD.status !== 403,
+        `${path} [d] same-origin POST (login form) passes CSRF gate, not 403 (got ${resD.status})`
+      );
+    }
+
+    for (const f of route.foreign ?? []) {
+      const resE = await post5(path, { origin: ORIGIN5, cookie: f.cookie });
+      const loc = resE.headers.get("location") ?? "";
+      assert(
+        resE.status === 307 && new URL(loc, ORIGIN5).pathname === route.login,
+        `${path} [e] same-origin POST + ${f.label} → 307 to ${route.login} (got ${resE.status} ${loc})`
+      );
+    }
+  };
+
+  console.log("\n── 6. v3.0 cleaner routes: CSRF and role isolation ────────────");
+  const cleanerToken6 = await signToken({
+    role: "cleaner",
+    cleanerUserId: 1,
+    username: "cleaner1",
+  });
+  const CLEANER_COOKIE6 = cookieFor(COOKIE_CLEANER, cleanerToken6);
+
+  const cleanerForeign6 = [
+    { label: "boarder token in boarder_session", cookie: BOARDER_COOKIE5 },
+    { label: "boarder token planted in cleaner_session", cookie: cookieFor(COOKIE_CLEANER, boarderToken5) },
+    { label: "canteen token planted in cleaner_session", cookie: cookieFor(COOKIE_CLEANER, canteenToken5) },
+    { label: "admin token planted in cleaner_session", cookie: cookieFor(COOKIE_CLEANER, adminToken5) },
+    { label: "smc token planted in cleaner_session", cookie: cookieFor(COOKIE_CLEANER, smcToken5) },
+  ];
+  const adminForeign6 = [
+    ...adminForeign,
+    { label: "cleaner token planted in admin_session", cookie: cookieFor(COOKIE_ADMIN, cleanerToken6) },
+  ];
+
+  const ROUTES6: Route5[] = [
+    // Cleaner portal pages
+    ...["/cleaner", "/cleaner/slots"].map((path) => ({
+      path,
+      cookie: CLEANER_COOKIE6,
+      foreign: cleanerForeign6,
+      login: "/cleaner/login",
+    })),
+    // Admin cleaning management
+    { path: "/admin/cleaning", cookie: ADMIN_COOKIE5, foreign: adminForeign6, login: "/admin/login" },
+    // Cleaner login form (no session cookie)
+    { path: "/cleaner/login", cookie: null },
+  ];
+
+  assert(ROUTES6.length === 4, "Section 6 covers 4 v3.0 cleaner routes");
+
+  for (const route of ROUTES6) await csrfMatrix(route, "valid cookie");
+
+  for (const route of ROUTES6) {
+    assert(matchedBy(matcherList, route.path), `matcher covers ${route.path}`);
+  }
+  assert(!matchedBy(matcherList, "/cleanerx"), "matcher does NOT match /cleanerx");
+  assert(
+    !matchedBy(matcherList, "/manifest-cleaner.json"),
+    "matcher does NOT match /manifest-cleaner.json (manifest fetchable without cookies)"
+  );
+  const withoutCleanerStar = matcherList.filter((p) => p !== "/cleaner/:path*");
+  assert(
+    withoutCleanerStar.length === matcherList.length - 1 &&
+      !matchedBy(withoutCleanerStar, "/cleaner/slots"),
+    "converter can fail: a matcher list without /cleaner/:path* does NOT match /cleaner/slots"
+  );
+
+  console.log("\n── 7. v3.0 boarder cleaning route: CSRF and role isolation ────");
+  const cleanerToken7 = await signToken({
+    role: "cleaner",
+    cleanerUserId: 1,
+    username: "cleaner1",
+  });
+
+  const boarderForeign7 = [
+    { label: "cleaner token planted in boarder_session", cookie: cookieFor(COOKIE_BOARDER, cleanerToken7) },
+    { label: "canteen token planted in boarder_session", cookie: cookieFor(COOKIE_BOARDER, canteenToken5) },
+    { label: "admin token planted in boarder_session", cookie: cookieFor(COOKIE_BOARDER, adminToken5) },
+    { label: "smc token planted in boarder_session", cookie: cookieFor(COOKIE_BOARDER, smcToken5) },
+    { label: "cleaner token in cleaner_session (no boarder cookie)", cookie: cookieFor(COOKIE_CLEANER, cleanerToken7) },
+  ];
+
+  const ROUTES7: Route5[] = [
+    { path: "/cleaning", cookie: BOARDER_COOKIE5, foreign: boarderForeign7, login: "/login" },
+  ];
+
+  assert(ROUTES7.length === 1, "Section 7 covers 1 v3.0 boarder cleaning route");
+
+  for (const route of ROUTES7) await csrfMatrix(route, "valid boarder cookie");
+
+  for (const path of ["/cleaning", "/cleaning/history"]) {
+    assert(matchedBy(matcherList, path), `matcher covers ${path}`);
+  }
+  assert(!matchedBy(matcherList, "/cleaningx"), "matcher does NOT match /cleaningx");
+  const withoutCleaningStar = matcherList.filter((p) => p !== "/cleaning/:path*");
+  assert(
+    withoutCleaningStar.length === matcherList.length - 1 &&
+      !matchedBy(withoutCleaningStar, "/cleaning/history"),
+    "converter can fail: a matcher list without /cleaning/:path* does NOT match /cleaning/history"
+  );
+
+  console.log("\n── 8. v3.0 notifications, SMC and admin cleaning routes: CSRF and role isolation");
+  // Plan 6.1 (RESEARCH §1c): the 9 v3.0 routes no earlier section covered.
+  // Server actions POST to the page URL, so /smc/cleaning (Cleaned / Cancel) and
+  // /admin/cleaning/schedule (schedule form) are real mutation targets.
+  //
+  // Accepted limit, documented in DEPLOYMENT known limits and NOT fixed here:
+  // opening a notifications page marks its rows read on GET, and the session
+  // cookies are SameSite=Lax, so a cross-site top-level GET navigation to
+  // /cleaning/notifications or /cleaner/notifications can mark rows read.
+  // The CSRF gate below only covers state-changing methods.
+  const SMC_COOKIE8 = cookieFor(COOKIE_SMC, smcToken5);
+  const smcForeign8 = [
+    { label: "boarder token planted in smc_session", cookie: cookieFor(COOKIE_SMC, boarderToken5) },
+    { label: "canteen token planted in smc_session", cookie: cookieFor(COOKIE_SMC, canteenToken5) },
+    { label: "admin token planted in smc_session", cookie: cookieFor(COOKIE_SMC, adminToken5) },
+    { label: "cleaner token planted in smc_session", cookie: cookieFor(COOKIE_SMC, cleanerToken6) },
+  ];
+  // The SMC gate redirects to its login form at "/smc" (src/middleware.ts SMC_AUTH_ROUTES).
+  const SMC_LOGIN8 = "/smc";
+
+  const ROUTES8: Route5[] = [
+    { path: "/cleaning/notifications", cookie: BOARDER_COOKIE5, foreign: boarderForeign7, login: "/login" },
+    { path: "/cleaner/notifications", cookie: CLEANER_COOKIE6, foreign: cleanerForeign6, login: "/cleaner/login" },
+    { path: "/smc/cleaning", cookie: SMC_COOKIE8, foreign: smcForeign8, login: SMC_LOGIN8 },
+    ...[
+      "/admin/cleaning/schedule",
+      "/admin/cleaning/bookings",
+      "/admin/cleaning/bookings/1",
+      "/admin/cleaning/approvals",
+      "/admin/cleaning/slots",
+      "/admin/cleaning/audit",
+    ].map((path) => ({ path, cookie: ADMIN_COOKIE5, foreign: adminForeign6, login: "/admin/login" })),
+  ];
+
+  assert(ROUTES8.length === 9, "Section 8 covers 9 v3.0 notifications, SMC and admin cleaning routes");
+  console.log(`     Routes: ${ROUTES8.map((r) => r.path).join(", ")}`);
+
+  for (const route of ROUTES8) await csrfMatrix(route, "valid cookie");
+
+  for (const route of ROUTES8) {
+    assert(matchedBy(matcherList, route.path), `matcher covers ${route.path}`);
+  }
+  // Pinned current behaviour: "/smc/:path*" matches /smc/cleaningx and the SMC
+  // gate uses startsWith("/smc/cleaning"), so it is gated too. Harmless: no such
+  // route exists, so it 404s behind the SMC gate.
+  assert(matchedBy(matcherList, "/smc/cleaningx"), "matcher DOES match /smc/cleaningx (pinned; 404s behind the SMC gate)");
+  const resSmcX = await post5("/smc/cleaningx", { origin: ORIGIN5 });
+  assert(
+    resSmcX.status === 307 && new URL(resSmcX.headers.get("location") ?? "", ORIGIN5).pathname === SMC_LOGIN8,
+    `/smc/cleaningx same-origin POST with no cookie → 307 to ${SMC_LOGIN8} (SMC gate, pinned) (got ${resSmcX.status})`
+  );
+  // Pinned current behaviour: "/admin/:path*" matches /admin/cleaningx and the
+  // admin gate covers every "/admin/..." path except /admin/login. Harmless: 404s
+  // behind the admin gate.
+  assert(matchedBy(matcherList, "/admin/cleaningx"), "matcher DOES match /admin/cleaningx (pinned; 404s behind the admin gate)");
+  const resAdminX = await post5("/admin/cleaningx", { origin: ORIGIN5 });
+  assert(
+    resAdminX.status === 307 && new URL(resAdminX.headers.get("location") ?? "", ORIGIN5).pathname === "/admin/login",
+    `/admin/cleaningx same-origin POST with no cookie → 307 to /admin/login (admin gate, pinned) (got ${resAdminX.status})`
+  );
+  const withoutSmcStar = matcherList.filter((p) => p !== "/smc/:path*");
+  assert(
+    withoutSmcStar.length === matcherList.length - 1 && !matchedBy(withoutSmcStar, "/smc/cleaning"),
+    "converter can fail: a matcher list without /smc/:path* does NOT match /smc/cleaning"
   );
 
   console.log("\n═══════════════════════════════════════════════════════");

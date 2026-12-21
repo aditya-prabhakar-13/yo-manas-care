@@ -1,4 +1,5 @@
-import { pgTable, serial, varchar, integer, boolean, text, timestamp, index } from "drizzle-orm/pg-core";
+import { pgTable, serial, varchar, integer, smallint, boolean, text, timestamp, index, uniqueIndex, check } from "drizzle-orm/pg-core";
+import { sql } from "drizzle-orm";
 
 // ─────────────────────────────────────────────────────────────────────────────
 // STUDENTS (roster)
@@ -236,6 +237,206 @@ export const canteenOrderItems = pgTable("canteen_order_items", {
   quantity: integer("quantity").notNull(),
 });
 
+// ─────────────────────────────────────────────────────────────────────────────
+// CLEANER USERS
+// Cleaner accounts, created by admins (mirrors canteen_users). Usernames are
+// stored lowercase.
+// ─────────────────────────────────────────────────────────────────────────────
+export const cleanerUsers = pgTable("cleaner_users", {
+  id: serial("id").primaryKey(),
+  username: varchar("username", { length: 50 }).notNull().unique(), // stored lowercase
+  displayName: varchar("display_name", { length: 100 }).notNull(), // shown to boarders on their booking and to SMC
+  phone: varchar("phone", { length: 10 }), // 10-digit Indian mobile, optional, shown to SMC
+  passwordHash: varchar("password_hash", { length: 255 }).notNull(),
+  isActive: boolean("is_active").notNull().default(true),
+  createdAt: timestamp("created_at").notNull().defaultNow(),
+  updatedAt: timestamp("updated_at").notNull().defaultNow(),
+});
+
+// ─────────────────────────────────────────────────────────────────────────────
+// CLEANING SETTINGS
+// Single-row table (row id 1) holding the admin-configurable schedule. A missing
+// row means code defaults (resolveCleaningSchedule); the migration seeds nothing.
+// ─────────────────────────────────────────────────────────────────────────────
+export const cleaningSettings = pgTable(
+  "cleaning_settings",
+  {
+    id: integer("id").primaryKey().default(1),
+    firstSlotMinute: smallint("first_slot_minute").notNull().default(660), // minutes after IST midnight (11:00)
+    dayEndMinute: smallint("day_end_minute").notNull().default(1050), // 17:30, the expiry cutoff
+    workingDaysMask: smallint("working_days_mask").notNull().default(127), // bit d = weekday d (0 = Sunday)
+    horizonDays: smallint("horizon_days").notNull().default(2), // today + N days
+    updatedAt: timestamp("updated_at").notNull().defaultNow(),
+    updatedBy: varchar("updated_by", { length: 100 }), // username of last editor
+  },
+  (t) => [
+    check("cleaning_settings_singleton", sql`${t.id} = 1`),
+    check(
+      "cleaning_settings_window",
+      sql`${t.firstSlotMinute} >= 0 AND ${t.dayEndMinute} <= 1440 AND ${t.firstSlotMinute} + 20 <= ${t.dayEndMinute}`
+    ),
+    check("cleaning_settings_days", sql`${t.workingDaysMask} BETWEEN 1 AND 127`),
+    check("cleaning_settings_horizon", sql`${t.horizonDays} BETWEEN 0 AND 13`),
+  ]
+);
+
+// ─────────────────────────────────────────────────────────────────────────────
+// CLEANING SLOT BLOCKS
+// Disabled slots (hostel-wide). History is kept: re-enabling sets enabled_at and
+// enabled_by_cleaner_id and never deletes. At most one active (not re-enabled)
+// row per slot.
+// ─────────────────────────────────────────────────────────────────────────────
+export const cleaningSlotBlocks = pgTable(
+  "cleaning_slot_blocks",
+  {
+    id: serial("id").primaryKey(),
+    slotStart: timestamp("slot_start").notNull(), // UTC instant of the slot start
+    disabledByCleanerId: integer("disabled_by_cleaner_id").notNull().references(() => cleanerUsers.id),
+    disabledAt: timestamp("disabled_at").notNull().defaultNow(),
+    enabledByCleanerId: integer("enabled_by_cleaner_id").references(() => cleanerUsers.id),
+    enabledAt: timestamp("enabled_at"),
+  },
+  (t) => [
+    uniqueIndex("cleaning_slot_blocks_active_uq").on(t.slotStart).where(sql`${t.enabledAt} IS NULL`),
+    check("cleaning_slot_blocks_minute", sql`date_trunc('minute', ${t.slotStart}) = ${t.slotStart}`),
+    check(
+      "cleaning_slot_blocks_enable_pair",
+      sql`(${t.enabledAt} IS NULL) = (${t.enabledByCleanerId} IS NULL)`
+    ),
+  ]
+);
+
+// ─────────────────────────────────────────────────────────────────────────────
+// CLEANING REQUESTS
+// One row per booking; never deleted.
+// Source of truth for the status lists: src/lib/cleaning-rules.ts
+// (CLEANING_STATUSES, OPEN_STATUSES, SLOT_RELEASING_STATUSES). The SQL literals
+// below are kept in lock-step by tests/cleaning-schema.test.ts.
+// Allowed transitions:
+//   booked → active                    (cleaner; becomes assigned_cleaner_id)
+//   booked → cancelled_by_boarder      (boarder)
+//   booked → denied_by_cleaner         (cleaner)
+//   active → pending_approval          (any active cleaner marks Done; done_by_cleaner_id)
+//   pending_approval → completed       (boarder approves, or SMC marks Cleaned)
+//   pending_approval → cancelled_by_smc (SMC cancels the cleaning)
+//   booked | active → expired          (system, at the slot day's end)
+// Terminal: completed, cancelled_by_boarder, denied_by_cleaner, expired,
+// cancelled_by_smc.
+// ─────────────────────────────────────────────────────────────────────────────
+export const cleaningRequests = pgTable(
+  "cleaning_requests",
+  {
+    id: serial("id").primaryKey(),
+    roomKey: varchar("room_key", { length: 30 }).notNull(), // UPPER(TRIM(block))-UPPER(TRIM(room_number))
+    bookedByStudentId: integer("booked_by_student_id").notNull().references(() => students.id),
+    bookerNameSnapshot: varchar("booker_name_snapshot", { length: 255 }).notNull(),
+    phone: varchar("phone", { length: 10 }).notNull(),
+    slotStart: timestamp("slot_start").notNull(),
+    slotEnd: timestamp("slot_end").notNull(),
+    expiresAt: timestamp("expires_at").notNull(), // slot day's IST day end, frozen at booking
+    status: varchar("status", { length: 24 }).notNull().default("booked"), // CleaningStatus
+    assignedCleanerId: integer("assigned_cleaner_id").references(() => cleanerUsers.id), // cleaner who marked Active
+    denyReason: varchar("deny_reason", { length: 200 }),
+    smcNote: varchar("smc_note", { length: 200 }),
+    activatedAt: timestamp("activated_at"),
+    doneAt: timestamp("done_at"), // cooldown reference
+    // Any active cleaner may mark Done; assigned_cleaner_id stays the cleaner who marked Active.
+    doneByCleanerId: integer("done_by_cleaner_id").references(() => cleanerUsers.id),
+    approvedAt: timestamp("approved_at"),
+    approvedByStudentId: integer("approved_by_student_id").references(() => students.id),
+    approvedBySmcId: integer("approved_by_smc_id").references(() => smcUsers.id),
+    endedAt: timestamp("ended_at"), // cancelled / denied / expired / cancelled_by_smc
+    createdAt: timestamp("created_at").notNull().defaultNow(),
+    updatedAt: timestamp("updated_at").notNull().defaultNow(),
+  },
+  (t) => [
+    uniqueIndex("cleaning_requests_slot_held_uq")
+      .on(t.slotStart)
+      .where(sql`${t.status} NOT IN ('cancelled_by_boarder', 'denied_by_cleaner')`),
+    uniqueIndex("cleaning_requests_room_open_uq")
+      .on(t.roomKey)
+      .where(sql`${t.status} IN ('booked', 'active', 'pending_approval')`),
+    index("cleaning_requests_status_slot_idx").on(t.status, t.slotStart), // To-Do day lists, expiry sweep, SMC queue
+    index("cleaning_requests_room_slot_idx").on(t.roomKey, t.slotStart), // room history, eligibility lookup
+    index("cleaning_requests_slot_idx").on(t.slotStart), // admin date filter
+    check(
+      "cleaning_requests_status_valid",
+      sql`${t.status} IN ('booked', 'active', 'pending_approval', 'completed', 'cancelled_by_boarder', 'denied_by_cleaner', 'expired', 'cancelled_by_smc')`
+    ),
+    check("cleaning_requests_slot_len", sql`${t.slotEnd} = ${t.slotStart} + interval '20 minutes'`),
+    check("cleaning_requests_slot_minute", sql`date_trunc('minute', ${t.slotStart}) = ${t.slotStart}`),
+    check("cleaning_requests_expiry", sql`${t.expiresAt} >= ${t.slotEnd}`),
+    check(
+      "cleaning_requests_done_when_awaiting",
+      sql`${t.status} NOT IN ('pending_approval', 'completed', 'cancelled_by_smc') OR ${t.doneAt} IS NOT NULL`
+    ),
+    check("cleaning_requests_done_pair", sql`(${t.doneAt} IS NULL) = (${t.doneByCleanerId} IS NULL)`),
+    check(
+      "cleaning_requests_completed_fields",
+      sql`${t.status} <> 'completed' OR (${t.approvedAt} IS NOT NULL AND num_nonnulls(${t.approvedByStudentId}, ${t.approvedBySmcId}) = 1)`
+    ),
+    check(
+      "cleaning_requests_cleaner_when_worked",
+      sql`${t.status} NOT IN ('active', 'pending_approval', 'completed') OR ${t.assignedCleanerId} IS NOT NULL`
+    ),
+  ]
+);
+
+// ─────────────────────────────────────────────────────────────────────────────
+// CLEANING REQUEST EVENTS
+// Append-only status history for cleaning requests (who moved what, when, why).
+// ─────────────────────────────────────────────────────────────────────────────
+export const cleaningRequestEvents = pgTable(
+  "cleaning_request_events",
+  {
+    id: serial("id").primaryKey(),
+    requestId: integer("request_id").notNull().references(() => cleaningRequests.id),
+    fromStatus: varchar("from_status", { length: 24 }), // null = created
+    toStatus: varchar("to_status", { length: 24 }).notNull(),
+    actorType: varchar("actor_type", { length: 10 }).notNull(), // boarder | cleaner | smc | system
+    actorId: integer("actor_id"), // students.id | cleaner_users.id | smc_users.id; null for system
+    reason: varchar("reason", { length: 200 }),
+    ipAddress: varchar("ip_address", { length: 45 }), // boarder approvals
+    userAgent: text("user_agent"),
+    createdAt: timestamp("created_at").notNull().defaultNow(),
+  },
+  (t) => [
+    index("cleaning_request_events_request_idx").on(t.requestId, t.createdAt),
+    check("cleaning_request_events_actor", sql`${t.actorType} IN ('boarder', 'cleaner', 'smc', 'system')`),
+    check("cleaning_request_events_system_actor", sql`(${t.actorType} = 'system') = (${t.actorId} IS NULL)`),
+  ]
+);
+
+// ─────────────────────────────────────────────────────────────────────────────
+// NOTIFICATIONS
+// Per-recipient in-app notifications (boarders and cleaners), read/unread.
+// Copy is rendered from `kind` at read time.
+// ─────────────────────────────────────────────────────────────────────────────
+export const notifications = pgTable(
+  "notifications",
+  {
+    id: serial("id").primaryKey(),
+    recipientType: varchar("recipient_type", { length: 10 }).notNull(), // student | cleaner
+    studentId: integer("student_id").references(() => students.id),
+    cleanerId: integer("cleaner_id").references(() => cleanerUsers.id),
+    requestId: integer("request_id").notNull().references(() => cleaningRequests.id),
+    kind: varchar("kind", { length: 40 }).notNull(), // booking_created | denied | roommate_cancelled | marked_done | completed | expired | smc_cancelled | boarder_cancelled | approved
+    detail: varchar("detail", { length: 200 }), // e.g. denial reason
+    readAt: timestamp("read_at"),
+    createdAt: timestamp("created_at").notNull().defaultNow(),
+  },
+  (t) => [
+    check(
+      "notifications_recipient",
+      sql`(${t.recipientType} = 'student' AND ${t.studentId} IS NOT NULL AND ${t.cleanerId} IS NULL) OR (${t.recipientType} = 'cleaner' AND ${t.cleanerId} IS NOT NULL AND ${t.studentId} IS NULL)`
+    ),
+    index("notifications_student_idx").on(t.studentId, t.createdAt),
+    index("notifications_cleaner_idx").on(t.cleanerId, t.createdAt),
+    index("notifications_student_unread_idx").on(t.studentId).where(sql`${t.readAt} IS NULL`),
+    index("notifications_cleaner_unread_idx").on(t.cleanerId).where(sql`${t.readAt} IS NULL`),
+  ]
+);
+
 // Export all table types for use in queries
 export type Student = typeof students.$inferSelect;
 export type NewStudent = typeof students.$inferInsert;
@@ -257,3 +458,11 @@ export type CanteenOrder = typeof canteenOrders.$inferSelect;
 export type NewCanteenOrder = typeof canteenOrders.$inferInsert;
 export type CanteenOrderItem = typeof canteenOrderItems.$inferSelect;
 export type NewCanteenOrderItem = typeof canteenOrderItems.$inferInsert;
+export type CleanerUser = typeof cleanerUsers.$inferSelect;
+export type NewCleanerUser = typeof cleanerUsers.$inferInsert;
+export type CleaningSettingsRow = typeof cleaningSettings.$inferSelect;
+export type CleaningSlotBlock = typeof cleaningSlotBlocks.$inferSelect;
+export type CleaningRequest = typeof cleaningRequests.$inferSelect;
+export type NewCleaningRequest = typeof cleaningRequests.$inferInsert;
+export type CleaningRequestEvent = typeof cleaningRequestEvents.$inferSelect;
+export type NotificationRow = typeof notifications.$inferSelect;

@@ -16,13 +16,17 @@ import {
   getSmcSession,
   getAdminSession,
   getCanteenSession,
+  getCleanerSession,
   COOKIE_ADMIN,
+  COOKIE_SMC,
   ADMIN_SESSION_TTL,
   BOARDER_SESSION_TTL,
   SMC_SESSION_TTL,
   CANTEEN_SESSION_TTL,
+  CLEANER_SESSION_TTL,
 } from "../src/lib/auth";
 import { getVerifiedAdminSession } from "../src/lib/admin-guard";
+import { requireSmcRole, getVerifiedSmcSession, getActiveSmcUser } from "../src/lib/smc-guard";
 import { middleware } from "../src/middleware";
 
 let passed = 0;
@@ -38,14 +42,15 @@ function assert(condition: boolean | undefined | null, message: string) {
   }
 }
 
-type Role = "boarder" | "smc" | "admin" | "canteen";
-const ROLES: Role[] = ["boarder", "smc", "admin", "canteen"];
+type Role = "boarder" | "smc" | "admin" | "canteen" | "cleaner";
+const ROLES: Role[] = ["boarder", "smc", "admin", "canteen", "cleaner"];
 
 const GETTERS: Record<Role, { name: string; fn: (t?: string) => Promise<unknown> }> = {
   boarder: { name: "getBoarderSession", fn: getBoarderSession },
   smc: { name: "getSmcSession", fn: getSmcSession },
   admin: { name: "getAdminSession", fn: getAdminSession },
   canteen: { name: "getCanteenSession", fn: getCanteenSession },
+  cleaner: { name: "getCleanerSession", fn: getCleanerSession },
 };
 
 // Payloads match what the login actions sign.
@@ -62,6 +67,7 @@ const PAYLOADS: Record<Role, Record<string, unknown>> = {
   smc: { role: "smc", smcUserId: 3, rollNumber: "SMC001" },
   admin: { role: "admin", adminId: 1, username: "root", isSuperAdmin: true },
   canteen: { role: "canteen", canteenUserId: 7, username: "canteen1" },
+  cleaner: { role: "cleaner", cleanerUserId: 9, username: "cleaner1" },
 };
 
 const TTL: Record<Role, number> = {
@@ -69,6 +75,7 @@ const TTL: Record<Role, number> = {
   smc: SMC_SESSION_TTL,
   admin: ADMIN_SESSION_TTL,
   canteen: CANTEEN_SESSION_TTL,
+  cleaner: CLEANER_SESSION_TTL,
 };
 
 const article = (r: Role) => (r === "admin" ? "an" : "a");
@@ -88,7 +95,7 @@ async function runTests() {
   const tokens = {} as Record<Role, string>;
   for (const role of ROLES) tokens[role] = await signToken(PAYLOADS[role], TTL[role]);
 
-  // ── 1. 4×4 matrix ─────────────────────────────────────────────────────────
+  // ── 1. 5×5 matrix ─────────────────────────────────────────────────────────
   console.log("1. Getter × token role matrix");
   for (const getterRole of ROLES) {
     const { name, fn } = GETTERS[getterRole];
@@ -139,6 +146,7 @@ async function runTests() {
   assert((await getVerifiedAdminSession(tokens.boarder)) === null, "getVerifiedAdminSession(boarderToken) is null");
   assert((await getAdminSession(tokens.canteen)) === null, "getAdminSession(canteenToken) is null");
   assert((await getAdminSession(tokens.smc)) === null, "getAdminSession(smcToken) is null");
+  assert((await getAdminSession(tokens.cleaner)) === null, "getAdminSession(cleanerToken) is null");
 
   const res = await middleware(
     new NextRequest("http://localhost:3000/admin", {
@@ -159,6 +167,91 @@ async function runTests() {
     assert(body.includes("withRole("), `${name} body calls withRole(`);
     assert(body.includes(`"${role}"`), `${name} body contains the "${role}" role literal`);
   }
+
+  // ── 5. SMC guard and /smc/cleaning (Plan 4.2, REQ-53, NFR-11) ──────────────
+  console.log("\n5. SMC guard and /smc/cleaning");
+  const goodSmc = { role: "smc", smcUserId: 3, rollNumber: "SMC001" } as never;
+  assert(requireSmcRole(goodSmc) !== null, "requireSmcRole accepts a well-formed SMC session");
+  assert(requireSmcRole(null) === null, "requireSmcRole(null) is null");
+  assert(requireSmcRole(undefined) === null, "requireSmcRole(undefined) is null");
+  const badSmc: Array<[string, Record<string, unknown>]> = [
+    ['role "admin"', { role: "admin", smcUserId: 3, rollNumber: "SMC001" }],
+    ["smcUserId 0", { role: "smc", smcUserId: 0, rollNumber: "SMC001" }],
+    ["smcUserId -1", { role: "smc", smcUserId: -1, rollNumber: "SMC001" }],
+    ["smcUserId 1.5", { role: "smc", smcUserId: 1.5, rollNumber: "SMC001" }],
+    ['smcUserId "3"', { role: "smc", smcUserId: "3", rollNumber: "SMC001" }],
+    ['rollNumber ""', { role: "smc", smcUserId: 3, rollNumber: "" }],
+    ["missing rollNumber", { role: "smc", smcUserId: 3 }],
+  ];
+  for (const [label, payload] of badSmc) {
+    assert(requireSmcRole(payload as never) === null, `requireSmcRole rejects ${label}`);
+  }
+
+  assert((await getVerifiedSmcSession(tokens.smc)) !== null, "getVerifiedSmcSession(smcToken) is non-null");
+  for (const role of ["boarder", "cleaner", "canteen", "admin"] as const) {
+    assert(
+      (await getVerifiedSmcSession(tokens[role])) === null,
+      `getVerifiedSmcSession(${role}Token) is null`
+    );
+  }
+
+  // Must return before any DB call: the placeholder DATABASE_URL would throw.
+  for (const [label, token] of [
+    ["a garbage token", "not-a-jwt"],
+    ["a boarder token", tokens.boarder],
+  ] as const) {
+    let result: unknown = "threw";
+    try {
+      result = await getActiveSmcUser(token);
+    } catch {
+      result = "threw";
+    }
+    assert(result === null, `getActiveSmcUser(${label}) is null without touching the DB`);
+  }
+
+  const guardSrc = readFileSync(path.join(__dirname, "..", "src", "lib", "smc-guard.ts"), "utf-8");
+  const activeBody = functionBody(guardSrc, "getActiveSmcUser");
+  const verifiedAt = activeBody.indexOf("getVerifiedSmcSession(");
+  const dbAt = activeBody.indexOf("await db");
+  assert(activeBody.length > 0, "getActiveSmcUser found in src/lib/smc-guard.ts");
+  assert(verifiedAt !== -1 && dbAt !== -1 && verifiedAt < dbAt, "getActiveSmcUser calls getVerifiedSmcSession( before db");
+  assert(activeBody.includes("smcUsers.isActive"), "getActiveSmcUser selects smcUsers.isActive");
+
+  const BASE = "http://localhost:3000";
+  const smcGet = (p: string, token?: string) =>
+    middleware(
+      new NextRequest(`${BASE}${p}`, token ? { headers: { cookie: `${COOKIE_SMC}=${token}` } } : {})
+    );
+  const redirectPath = (r: Response) => new URL(r.headers.get("location") ?? "", BASE).pathname;
+  const isRedirect = (r: Response) => r.status === 307 || r.status === 308;
+
+  const noCookie = await smcGet("/smc/cleaning");
+  assert(
+    isRedirect(noCookie) && redirectPath(noCookie) === "/smc",
+    `GET /smc/cleaning without a cookie redirects to /smc (got ${noCookie.status})`
+  );
+  const wrongRole = await smcGet("/smc/cleaning", tokens.boarder);
+  const wrongRoleCookie = wrongRole.headers.get("set-cookie") ?? "";
+  assert(
+    isRedirect(wrongRole) && redirectPath(wrongRole) === "/smc",
+    `GET /smc/cleaning with a boarder token in smc_session redirects to /smc (got ${wrongRole.status})`
+  );
+  assert(
+    wrongRoleCookie.includes(`${COOKIE_SMC}=`) &&
+      (/max-age=0/i.test(wrongRoleCookie) || /expires=thu, 01 jan 1970/i.test(wrongRoleCookie)),
+    "GET /smc/cleaning with a boarder token deletes the smc_session cookie"
+  );
+  const smcOk = await smcGet("/smc/cleaning", tokens.smc);
+  assert(smcOk.status === 200 && !isRedirect(smcOk), `GET /smc/cleaning with the SMC token passes (status ${smcOk.status})`);
+  const smcCsrf = await middleware(
+    new NextRequest(`${BASE}/smc/cleaning`, {
+      method: "POST",
+      headers: { origin: "https://evil.example", cookie: `${COOKIE_SMC}=${tokens.smc}` },
+    })
+  );
+  assert(smcCsrf.status === 403, `Cross-origin POST /smc/cleaning is rejected with 403 (got ${smcCsrf.status})`);
+  const complaintsOk = await smcGet("/smc/complaints", tokens.smc);
+  assert(complaintsOk.status === 200, `GET /smc/complaints with the SMC token still passes (status ${complaintsOk.status})`);
 
   console.log(`\n📊 Results: ${passed} passed, ${failed} failed`);
   if (failed > 0) process.exit(1);

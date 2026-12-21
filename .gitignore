@@ -1,6 +1,7 @@
 # GSD files
 .gsd/
 .agent/
+.agents/
 .gemini/
 .claude
 # Dependencies

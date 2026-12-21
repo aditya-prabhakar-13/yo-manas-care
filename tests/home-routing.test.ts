@@ -73,9 +73,13 @@ async function runTests() {
     const res = await middleware(get(path));
     assert(redirectsToLogin(res), `GET ${path} without session redirects to /login`);
   }
+  for (const path of ["/cleaning", "/cleaning/anything"]) {
+    const res = await middleware(get(path));
+    assert(redirectsToLogin(res), `GET ${path} without session redirects to /login (status ${res.status})`);
+  }
 
   console.log("\n── 2. Valid boarder session → allowed ─────────────────────────");
-  for (const path of ["/", "/feedback", "/canteen"]) {
+  for (const path of ["/", "/feedback", "/canteen", "/cleaning"]) {
     const res = await middleware(get(path, boarderCookie));
     assert(res.status === 200, `GET ${path} with boarder token passes (status ${res.status})`);
   }
@@ -103,6 +107,18 @@ async function runTests() {
   }
   const lookalike = await middleware(get("/canteen/ordersx"));
   assert(!redirectsToLogin(lookalike), "Prefix match is segment-bound (/canteen/ordersx not guarded)");
+  for (const path of ["/cleaner/login", "/cleaningx"]) {
+    const res = await middleware(get(path));
+    assert(!redirectsToLogin(res), `GET ${path} without boarder session is NOT redirected to /login`);
+  }
+  const cleanerWithBoarder = await middleware(get("/cleaner", boarderCookie));
+  const cleanerLocation = cleanerWithBoarder.headers.get("location") ?? "";
+  assert(
+    !redirectsToLogin(cleanerWithBoarder) &&
+      isRedirect(cleanerWithBoarder.status) &&
+      new URL(cleanerLocation, BASE).pathname === "/cleaner/login",
+    `GET /cleaner with only a boarder cookie goes to /cleaner/login, not /login (location ${cleanerLocation})`
+  );
 
   console.log("\n── 5. CSRF origin check on boarder routes ─────────────────────");
   const crossOrigin = await middleware(
@@ -121,6 +137,14 @@ async function runTests() {
   );
   assert(crossCanteen.status === 403, "Cross-origin POST /canteen/checkout rejected with 403");
 
+  const crossCleaning = await middleware(
+    new NextRequest(`${BASE}/cleaning`, {
+      method: "POST",
+      headers: { origin: "https://evil.example", cookie: boarderCookie },
+    })
+  );
+  assert(crossCleaning.status === 403, "Cross-origin POST /cleaning rejected with 403");
+
   const sameOrigin = await middleware(
     new NextRequest(`${BASE}/feedback`, {
       method: "POST",
@@ -132,7 +156,7 @@ async function runTests() {
 
   console.log("\n── 6. Middleware matcher covers new routes ────────────────────");
   const { config } = await import("../src/middleware");
-  for (const m of ["/feedback", "/canteen", "/canteen/:path*"]) {
+  for (const m of ["/feedback", "/canteen", "/canteen/:path*", "/cleaning", "/cleaning/:path*"]) {
     assert(config.matcher.includes(m), `config.matcher includes "${m}"`);
   }
 

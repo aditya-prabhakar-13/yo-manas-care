@@ -110,7 +110,7 @@ export async function recordLoginAttempt(
   ip: string,
   userAgent: string | null,
   outcome: "success" | "failure" | "lockout",
-  userType: "boarder" | "smc" | "admin" | "canteen" = "boarder"
+  userType: "boarder" | "smc" | "admin" | "canteen" | "cleaner" = "boarder"
 ): Promise<void> {
   await db.insert(loginAttempts).values({
     identifier: identifier.toUpperCase(),

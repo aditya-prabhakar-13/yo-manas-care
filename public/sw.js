@@ -3,7 +3,7 @@
 // Strategy: Network-first with offline fallback
 // ============================================================
 
-const CACHE_NAME = "smc-complaint-v3";
+const CACHE_NAME = "smc-complaint-v7";
 
 // Shell assets to pre-cache on install
 const PRECACHE_URLS = [
@@ -56,6 +56,12 @@ self.addEventListener("fetch", (event) => {
   ) {
     return;
   }
+
+  // Never cache these app segments: pages with occupant names and phones
+  // (including the admin cleaning pages, which also show approval IPs)
+  // must not be written to Cache Storage.
+  const NO_CACHE_PREFIXES = ["/cleaner", "/cleaning", "/smc/cleaning", "/admin/cleaning"];
+  if (NO_CACHE_PREFIXES.some((p) => url.pathname === p || url.pathname.startsWith(p + "/"))) return;
 
   event.respondWith(
     fetch(request)

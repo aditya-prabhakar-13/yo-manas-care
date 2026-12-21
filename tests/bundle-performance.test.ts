@@ -363,6 +363,8 @@ async function runTests() {
     { route: "/canteen/checkout", file: "src/app/canteen/checkout/page.tsx", allowedClientImports: ["./CheckoutForm"] },
     { route: "/canteen/orders", file: "src/app/canteen/orders/page.tsx", allowedClientImports: [] },
     { route: "/canteen/orders/[id]", file: "src/app/canteen/orders/[id]/page.tsx", allowedClientImports: [] },
+    { route: "/cleaning", file: "src/app/cleaning/page.tsx", allowedClientImports: [] },
+    { route: "/cleaning/notifications", file: "src/app/cleaning/notifications/page.tsx", allowedClientImports: [] },
   ];
   const boarderTable: Array<{ route: string; kb: string }> = [];
   for (const page of BOARDER_PAGES) {
@@ -391,12 +393,16 @@ async function runTests() {
   console.log("     └───────────────────────────┴──────────────┘");
   assert(boarderTable.length === BOARDER_PAGES.length, `Budget table covers all ${BOARDER_PAGES.length} boarder pages`);
 
-  // 8.2 Every staff canteen page: client imports pinned to an explicit allowlist.
+  // 8.2 Every staff page (canteen, cleaner): client imports pinned to an explicit allowlist.
   const STAFF_PAGES: Array<{ route: string; file: string; allowedClientImports: string[] }> = [
     { route: "/canteen/desk", file: "src/app/canteen/desk/page.tsx", allowedClientImports: ["@/components/canteen/DeskLiveUpdates"] },
     { route: "/canteen/history", file: "src/app/canteen/history/page.tsx", allowedClientImports: [] },
     { route: "/canteen/menu", file: "src/app/canteen/menu/page.tsx", allowedClientImports: ["@/components/canteen/MenuEditor"] },
     { route: "/canteen/login", file: "src/app/canteen/login/page.tsx", allowedClientImports: ["./CanteenLoginForm"] },
+    { route: "/cleaner", file: "src/app/cleaner/page.tsx", allowedClientImports: ["@/components/cleaner/CleanerLiveRefresh"] },
+    { route: "/cleaner/slots", file: "src/app/cleaner/slots/page.tsx", allowedClientImports: [] },
+    { route: "/cleaner/notifications", file: "src/app/cleaner/notifications/page.tsx", allowedClientImports: [] },
+    { route: "/cleaner/login", file: "src/app/cleaner/login/page.tsx", allowedClientImports: ["./CleanerLoginForm"] },
   ];
   for (const page of STAFF_PAGES) {
     const pagePath = path.join(process.cwd(), page.file);
@@ -412,7 +418,8 @@ async function runTests() {
     );
   }
 
-  // 8.3 Discovery guard: every page.tsx under the boarder/canteen trees has a budget decision.
+  // 8.3 Discovery guard: every page.tsx under the boarder/canteen/cleaner trees has a budget decision.
+  // ("cleaning" is empty until Phase 2; findPages returns [] for a missing dir.)
   const findPages = (dir: string): string[] => {
     if (!fs.existsSync(dir)) return [];
     const out: string[] = [];
@@ -425,7 +432,7 @@ async function runTests() {
   };
   const discovered = [
     path.join(appDir, "page.tsx"),
-    ...["canteen", "feedback", "login", "done"].flatMap((d) => findPages(path.join(appDir, d))),
+    ...["canteen", "feedback", "login", "done", "cleaner", "cleaning"].flatMap((d) => findPages(path.join(appDir, d))),
   ]
     .filter((p) => fs.existsSync(p))
     .map(rel)
@@ -436,7 +443,7 @@ async function runTests() {
   const unaudited = unauditedOf(discovered);
   assert(
     unaudited.length === 0,
-    `Every discovered boarder/canteen page is in BOARDER_PAGES or STAFF_PAGES (unaudited: ${unaudited.join(", ") || "none"})`
+    `Every discovered boarder/canteen/cleaner page is in BOARDER_PAGES or STAFF_PAGES (unaudited: ${unaudited.join(", ") || "none"})`
   );
   assert(
     discovered.length === BOARDER_PAGES.length + STAFF_PAGES.length,
@@ -501,6 +508,333 @@ async function runTests() {
     'Home chooser\'s canteen button is a plain <a href="/canteen">'
   );
   assert(menuAnchors >= 5, `At least 5 plain <a href="/canteen"> links reach the menu (actual: ${menuAnchors})`);
+
+  console.log("\n── 10. Route-scoped cleaning stylesheet (ADR-v3-05, NFR-12) ───");
+  // a. Exists and stays small.
+  const cleaningCssPath = path.join(process.cwd(), "src", "app", "cleaning.css");
+  assert(fs.existsSync(cleaningCssPath), "Route-scoped stylesheet exists at src/app/cleaning.css");
+  const cleaningCss = fs.existsSync(cleaningCssPath) ? fs.readFileSync(cleaningCssPath, "utf8") : "";
+  const cleaningCssBytes = fs.existsSync(cleaningCssPath) ? fs.statSync(cleaningCssPath).size : Infinity;
+  console.log(`     cleaning.css size: ${cleaningCssBytes} bytes`);
+  assert(cleaningCssBytes < 6 * 1024, `cleaning.css is under 6 KB (<6,144 bytes, actual: ${cleaningCssBytes})`);
+
+  // b. Tokens only: no @import, no literal colours, radii follow the globals.css rule (section 2).
+  assert(!/@import\b/.test(cleaningCss), "cleaning.css has no @import");
+  const literalColours = cleaningCss.match(/#[0-9a-fA-F]{3,8}\b|\brgba?\(|\bhsl\(/g) ?? [];
+  assert(literalColours.length === 0, `cleaning.css uses no #hex, rgb(), rgba() or hsl() colour (found: ${literalColours.join(", ") || "none"})`);
+  const cleaningRadii = (cleaningCss.match(/border-radius:\s*[^;}]+/g) || []).map((r) => `${r.trim()};`);
+  const invalidCleaningRadii = cleaningRadii.filter((r) => !/border-radius:\s*(0(px)?|var\(--radius-[a-z]+\))\s*;/.test(r));
+  assert(
+    invalidCleaningRadii.length === 0,
+    `Every border-radius in cleaning.css is 0 or a --radius-* token (invalid: ${invalidCleaningRadii.join(" ") || "none"})`
+  );
+
+  // c. Every selector is .cl- prefixed (a stylesheet loaded on a client navigation stays in the document).
+  const nonPrefixedSelectors = (css: string): string[] => {
+    const flat = css
+      .replace(/\/\*[\s\S]*?\*\//g, "")
+      .replace(/@(?:media|supports)[^{]*\{/g, "");
+    const out: string[] = [];
+    for (const m of flat.matchAll(/([^{}]+)\{[^{}]*\}/g)) {
+      for (const sel of m[1].split(",")) {
+        const s = sel.trim();
+        if (s && !s.startsWith(".cl-")) out.push(s);
+      }
+    }
+    return out;
+  };
+  const badSelectors = nonPrefixedSelectors(cleaningCss);
+  assert(badSelectors.length === 0, `Every cleaning.css selector starts with .cl- (non-prefixed: ${badSelectors.join(", ") || "none"})`);
+  const sampleBad = nonPrefixedSelectors("body{color:red}.cl-a,.btn{x:y}");
+  assert(
+    JSON.stringify(sampleBad) === JSON.stringify(["body", ".btn"]),
+    `Negative sanity: nonPrefixedSelectors flags ["body", ".btn"] (got: ${JSON.stringify(sampleBad)})`
+  );
+
+  // d. Only cleaning segment layouts import it; never the root layout.
+  const cssImporters = (files: Array<{ file: string; src: string }>): string[] =>
+    files
+      .filter((f) => /\bimport\s+(?:[^"';]*\bfrom\s+)?["'][^"']*cleaning\.css["']/.test(f.src))
+      .map((f) => f.file);
+  const CLEANING_SEGMENTS = ["src/app/cleaner/", "src/app/cleaning/", "src/app/smc/cleaning/", "src/app/admin/cleaning/"];
+  const disallowedImporters = (importers: string[]) =>
+    importers.filter((f) => !CLEANING_SEGMENTS.some((seg) => f.startsWith(seg)));
+  const srcFiles: Array<{ file: string; src: string }> = [];
+  const walkSrc = (dir: string) => {
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) walkSrc(full);
+      else if (/\.tsx?$/.test(entry.name)) srcFiles.push({ file: rel(full), src: fs.readFileSync(full, "utf8") });
+    }
+  };
+  walkSrc(path.join(process.cwd(), "src"));
+  const importers = cssImporters(srcFiles);
+  console.log(`     cleaning.css importers: ${importers.join(", ") || "none"}`);
+  const badImporters = disallowedImporters(importers);
+  assert(badImporters.length === 0, `cleaning.css is imported only from cleaning segment layouts (disallowed: ${badImporters.join(", ") || "none"})`);
+  assert(importers.includes("src/app/cleaner/layout.tsx"), "src/app/cleaner/layout.tsx imports cleaning.css");
+  assert(!importers.includes("src/app/layout.tsx"), "The root layout does not import cleaning.css");
+  const fakeBad = disallowedImporters(cssImporters([{ file: "src/app/layout.tsx", src: 'import "./cleaning.css";' }]));
+  assert(
+    JSON.stringify(fakeBad) === JSON.stringify(["src/app/layout.tsx"]),
+    `Negative sanity: a fake root-layout import is reported as disallowed (got: ${JSON.stringify(fakeBad)})`
+  );
+
+  // e. globals.css stays inside its budget and holds no cleaning classes.
+  assert(cssBytes < 20000, `globals.css is still under 20,000 bytes (actual: ${cssBytes})`);
+  assert(!cssContent.includes(".cl-"), "globals.css contains no .cl- cleaning classes");
+
+  console.log("\n── 11. Boarder /cleaning budget, per route (NFR-12, ADR-v3-08) ─");
+  // Every file in the segment is checked; each route is weighed separately (same rule as section 12):
+  // font + globals.css + cleaning.css + the layouts on its path + its page + the relative imports
+  // inside src/app/cleaning that it reaches, followed transitively. Server-only @/ modules never ship.
+  const cleaningSegDir = path.join(appDir, "cleaning");
+  const listFiles = (dir: string): string[] => {
+    if (!fs.existsSync(dir)) return [];
+    const out: string[] = [];
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) out.push(...listFiles(full));
+      else if (entry.isFile()) out.push(full);
+    }
+    return out;
+  };
+  const segFiles = listFiles(cleaningSegDir);
+  console.log(`     /cleaning segment files: ${segFiles.map(rel).join(", ") || "none"}`);
+  assert(segFiles.length >= 2, `The /cleaning segment has a page and a layout (files: ${segFiles.length})`);
+  for (const file of segFiles) {
+    const src = fs.readFileSync(file, "utf8");
+    assert(!hasUseClient(src), `${rel(file)} has no "use client" directive`);
+    assert(!/<script\b/.test(src), `${rel(file)} has no <script tag`);
+    const imports = clientImportsOf(file);
+    assert(imports.unresolved.length === 0, `All ${rel(file)} local imports resolve (unresolved: ${imports.unresolved.join(", ") || "none"})`);
+    assert(imports.client.length === 0, `${rel(file)} imports no client module (client imports: ${imports.client.join(", ") || "none"})`);
+  }
+
+  /** Every module spec a file imports: `from "x"`, side-effect `import "x"` and `import("x")`. */
+  const allImportSpecs = (src: string): string[] =>
+    Array.from(src.matchAll(/(?:\bfrom\s*|\bimport\s*\(?\s*)["']([^"']+)["']/g)).map((m) => m[1]);
+  const inCleaningSeg = (file: string) => {
+    const r = path.relative(cleaningSegDir, file);
+    return r !== "" && !r.startsWith("..") && !path.isAbsolute(r);
+  };
+  /**
+   * The files one /cleaning route ships: the layouts from src/app/cleaning down to the page's folder,
+   * the page, then every relative import that resolves inside the segment (transitively, once each).
+   * `fake` supplies the source of a page that does not exist on disk (negative checks).
+   */
+  const cleaningRouteFiles = (pagePath: string, fake?: { src: string }): string[] => {
+    const readSrc = (f: string) => (fake && f === pagePath ? fake.src : fs.readFileSync(f, "utf8"));
+    const layouts: string[] = [];
+    const parts = path.relative(cleaningSegDir, path.dirname(pagePath)).split(path.sep).filter(Boolean);
+    for (let i = 0; i <= parts.length; i++) {
+      const layout = path.join(cleaningSegDir, ...parts.slice(0, i), "layout.tsx");
+      if (fs.existsSync(layout)) layouts.push(layout);
+    }
+    const out = [...layouts, pagePath];
+    const queue = [...out];
+    while (queue.length > 0) {
+      const file = queue.shift() as string;
+      for (const spec of allImportSpecs(readSrc(file))) {
+        if (!spec.startsWith(".")) continue;
+        const resolved = resolveLocalSpec(file, spec);
+        if (resolved !== null && inCleaningSeg(resolved) && !out.includes(resolved)) {
+          out.push(resolved);
+          queue.push(resolved);
+        }
+      }
+    }
+    return out;
+  };
+  const cleaningWeight = (sizes: number[]) =>
+    fontSizeBytes + cssBytes + cleaningCssBytes + sizes.reduce((sum, n) => sum + n, 0);
+  const routeOf = (pagePath: string) => {
+    const r = path.relative(cleaningSegDir, path.dirname(pagePath)).split(path.sep).filter(Boolean).join("/");
+    return r ? `/cleaning/${r}` : "/cleaning";
+  };
+  const cleaningPages = segFiles.filter((f) => path.basename(f) === "page.tsx");
+  const cleaningMain = path.join(cleaningSegDir, "page.tsx");
+  assert(cleaningPages.includes(cleaningMain), "src/app/cleaning/page.tsx is one of the discovered /cleaning routes");
+  const reached = new Set<string>();
+  const cleaningRoutes: Array<{ route: string; bytes: number; files: string[] }> = [];
+  for (const pagePath of cleaningPages) {
+    const files = cleaningRouteFiles(pagePath);
+    files.forEach((f) => reached.add(f));
+    const bytes = cleaningWeight(files.map((f) => fs.statSync(f).size));
+    const route = routeOf(pagePath);
+    cleaningRoutes.push({ route, bytes, files });
+    const names = files.map((f) => path.relative(cleaningSegDir, f).split(path.sep).join("/")).join(", ");
+    console.log(
+      `     ${route} critical weight: ${(bytes / 1024).toFixed(2)} KB (${bytes} bytes; route files ${names} + cleaning.css ${cleaningCssBytes})`
+    );
+    assert(bytes < 50 * 1024, `${route} font + globals.css + cleaning.css + route files under 50 KB (<51,200 bytes, actual: ${bytes})`);
+  }
+  const cleaningLayoutPath = path.join(cleaningSegDir, "layout.tsx");
+  const cleaningLayout = fs.existsSync(cleaningLayoutPath) ? fs.readFileSync(cleaningLayoutPath, "utf8") : "";
+  assert(/\bimport\s+["']\.\.\/cleaning\.css["']/.test(cleaningLayout), "src/app/cleaning/layout.tsx imports cleaning.css");
+  assert(cleaningLayout.length > 0 && !/manifest/i.test(cleaningLayout), "src/app/cleaning/layout.tsx sets no manifest (boarders keep /manifest.json)");
+
+  // Every segment file is a page, a layout or reached by some route: nothing ships unmeasured.
+  const cleaningOrphans = (files: string[], reachedFiles: Set<string>) =>
+    files.filter((f) => !["page.tsx", "layout.tsx"].includes(path.basename(f)) && !reachedFiles.has(f));
+  const orphans = cleaningOrphans(segFiles, reached);
+  assert(orphans.length === 0, `Every /cleaning segment file is a page, a layout or imported by a route (orphans: ${orphans.map(rel).join(", ") || "none"})`);
+
+  // Negative sanity checks.
+  const mainRoute = cleaningRoutes.find((r) => r.route === "/cleaning");
+  const fakeHeavy = (mainRoute?.bytes ?? 0) + 14000;
+  assert(fakeHeavy >= 50 * 1024, `Negative sanity: the /cleaning weight plus an extra 14,000-byte import exceeds the budget (got: ${fakeHeavy})`);
+  const fakePage = path.join(cleaningSegDir, "fake", "page.tsx");
+  const fakeFiles = cleaningRouteFiles(fakePage, { src: 'import { BookingForm } from "../BookingForm";\n' }).map(rel);
+  assert(
+    fakeFiles.includes("src/app/cleaning/BookingForm.tsx") && fakeFiles.includes("src/app/cleaning/layout.tsx"),
+    `Negative sanity: a fake route importing ../BookingForm counts BookingForm.tsx and the cleaning layout (got: ${fakeFiles.join(", ")})`
+  );
+  assert(
+    !fakeFiles.includes("src/app/cleaning/RoomStatus.tsx"),
+    `Negative sanity: a sibling the fake route does not import (RoomStatus.tsx) is not counted (got: ${fakeFiles.join(", ")})`
+  );
+  const unusedSibling = path.join(cleaningSegDir, "Unused.tsx");
+  assert(
+    mainRoute !== undefined && !mainRoute.files.includes(unusedSibling),
+    "Negative sanity: a sibling no route imports (Unused.tsx) is not counted in /cleaning"
+  );
+  const fakeOrphans = cleaningOrphans([...segFiles, unusedSibling], reached).map(rel);
+  assert(
+    JSON.stringify(fakeOrphans) === JSON.stringify(["src/app/cleaning/Unused.tsx"]),
+    `Negative sanity: an unimported sibling is reported as an orphan (got: ${JSON.stringify(fakeOrphans)})`
+  );
+
+  console.log("\n── 12. Cleaner app budget (NFR-12) ─────────────────────────────");
+  // a. cleaner.css: cleaner-only styles, small, tokens only, .cl- prefixed.
+  const cleanerCssPath = path.join(appDir, "cleaner", "cleaner.css");
+  assert(fs.existsSync(cleanerCssPath), "Cleaner stylesheet exists at src/app/cleaner/cleaner.css");
+  const cleanerCss = fs.existsSync(cleanerCssPath) ? fs.readFileSync(cleanerCssPath, "utf8") : "";
+  const cleanerCssBytes = fs.existsSync(cleanerCssPath) ? fs.statSync(cleanerCssPath).size : Infinity;
+  console.log(`     cleaner.css size: ${cleanerCssBytes} bytes`);
+  assert(cleanerCssBytes < 4096, `cleaner.css is under 4 KB (<4,096 bytes, actual: ${cleanerCssBytes})`);
+  assert(!/@import\b/.test(cleanerCss), "cleaner.css has no @import");
+  const cleanerColours = cleanerCss.match(/#[0-9a-fA-F]{3,8}\b|\brgba?\(|\bhsl\(/g) ?? [];
+  assert(cleanerColours.length === 0, `cleaner.css uses no #hex, rgb(), rgba() or hsl() colour (found: ${cleanerColours.join(", ") || "none"})`);
+  const cleanerRadii = (cleanerCss.match(/border-radius:\s*[^;}]+/g) || []).map((r) => `${r.trim()};`);
+  const invalidCleanerRadii = cleanerRadii.filter((r) => !/border-radius:\s*(0(px)?|var\(--radius-[a-z]+\))\s*;/.test(r));
+  assert(
+    invalidCleanerRadii.length === 0,
+    `Every border-radius in cleaner.css is 0 or a --radius-* token (invalid: ${invalidCleanerRadii.join(" ") || "none"})`
+  );
+  const badCleanerSelectors = nonPrefixedSelectors(cleanerCss);
+  assert(
+    badCleanerSelectors.length === 0,
+    `Every cleaner.css selector starts with .cl- (non-prefixed: ${badCleanerSelectors.join(", ") || "none"})`
+  );
+
+  // b. Only the cleaner layout imports cleaner.css; never the root layout.
+  const cleanerCssImporters = (files: Array<{ file: string; src: string }>): string[] =>
+    files
+      .filter((f) => /\bimport\s+(?:[^"';]*\bfrom\s+)?["'][^"']*cleaner\.css["']/.test(f.src))
+      .map((f) => f.file);
+  const CLEANER_CSS_IMPORTERS = ["src/app/cleaner/layout.tsx"];
+  const disallowedCleanerImporters = (found: string[]) => found.filter((f) => !CLEANER_CSS_IMPORTERS.includes(f));
+  const cleanerImporters = cleanerCssImporters(srcFiles);
+  console.log(`     cleaner.css importers: ${cleanerImporters.join(", ") || "none"}`);
+  assert(
+    JSON.stringify(cleanerImporters) === JSON.stringify(CLEANER_CSS_IMPORTERS),
+    `cleaner.css is imported only by src/app/cleaner/layout.tsx (got: ${JSON.stringify(cleanerImporters)})`
+  );
+  assert(!cleanerImporters.includes("src/app/layout.tsx"), "The root layout does not import cleaner.css");
+  const fakeCleanerBad = disallowedCleanerImporters(
+    cleanerCssImporters([{ file: "src/app/layout.tsx", src: 'import "./cleaner/cleaner.css";' }])
+  );
+  assert(
+    JSON.stringify(fakeCleanerBad) === JSON.stringify(["src/app/layout.tsx"]),
+    `Negative sanity: a fake root-layout import of cleaner.css is reported as disallowed (got: ${JSON.stringify(fakeCleanerBad)})`
+  );
+
+  // c. The only cleaner client JS: CleanerLiveRefresh, small, imports only react and next/navigation.
+  const refreshPath = path.join(process.cwd(), "src", "components", "cleaner", "CleanerLiveRefresh.tsx");
+  assert(fs.existsSync(refreshPath), "CleanerLiveRefresh exists at src/components/cleaner/CleanerLiveRefresh.tsx");
+  const refreshBytes = fs.existsSync(refreshPath) ? fs.statSync(refreshPath).size : Infinity;
+  const refreshSrc = fs.existsSync(refreshPath) ? fs.readFileSync(refreshPath, "utf8") : "";
+  console.log(`     CleanerLiveRefresh.tsx size: ${refreshBytes} bytes`);
+  assert(refreshBytes < 3072, `CleanerLiveRefresh.tsx is under 3 KB (<3,072 bytes, actual: ${refreshBytes})`);
+  const REFRESH_IMPORTS = ["react", "next/navigation"];
+  const strayImports = (src: string) => allImportSpecs(src).filter((s) => !REFRESH_IMPORTS.includes(s));
+  const refreshStray = strayImports(refreshSrc);
+  assert(
+    refreshSrc.length > 0 && refreshStray.length === 0,
+    `CleanerLiveRefresh imports only "react" and "next/navigation" (stray: ${refreshStray.join(", ") || "none"})`
+  );
+  const fakeStray = strayImports('"use client";\nimport { useEffect } from "react";\nimport "@/lib/cleaner-todo";');
+  assert(
+    JSON.stringify(fakeStray) === JSON.stringify(["@/lib/cleaner-todo"]),
+    `Negative sanity: a side-effect import of @/lib/cleaner-todo is flagged (got: ${JSON.stringify(fakeStray)})`
+  );
+
+  // d. Per-route weight for every cleaner route: font + globals.css + cleaning.css + cleaner.css
+  //    + the cleaner layout + page.tsx + its segment-local (relative) imports + its allowed client files.
+  //    Server-only @/lib and @/actions modules never ship to the browser, so (as in section 11) they do not count.
+  const CLEANER_BUDGET = 64 * 1024;
+  const cleanerLayoutPath = path.join(appDir, "cleaner", "layout.tsx");
+  const cleanerLayoutBytes = fs.existsSync(cleanerLayoutPath) ? fs.statSync(cleanerLayoutPath).size : Infinity;
+  const segmentLocalFiles = (entry: string): string[] => {
+    const seen = new Set<string>();
+    const queue = [entry];
+    while (queue.length > 0) {
+      const file = queue.shift() as string;
+      for (const spec of allImportSpecs(fs.readFileSync(file, "utf8"))) {
+        if (!spec.startsWith(".")) continue;
+        const resolved = resolveLocalSpec(file, spec);
+        if (resolved !== null && !seen.has(resolved)) {
+          seen.add(resolved);
+          queue.push(resolved);
+        }
+      }
+    }
+    seen.delete(entry);
+    return Array.from(seen);
+  };
+  const cleanerWeight = (pageBytes: number, extraBytes: number) =>
+    fontSizeBytes + cssBytes + cleaningCssBytes + cleanerCssBytes + cleanerLayoutBytes + pageBytes + extraBytes;
+  const cleanerPages = STAFF_PAGES.filter((p) => p.route.startsWith("/cleaner"));
+  assert(
+    ["/cleaner", "/cleaner/slots", "/cleaner/login", "/cleaner/notifications"].every((r) =>
+      cleanerPages.some((p) => p.route === r)
+    ),
+    `STAFF_PAGES lists /cleaner, /cleaner/slots, /cleaner/login and /cleaner/notifications (count: ${cleanerPages.length})`
+  );
+  const cleanerTable: Array<{ route: string; bytes: number }> = [];
+  for (const page of cleanerPages) {
+    const pagePath = path.join(process.cwd(), page.file);
+    if (!fs.existsSync(pagePath)) continue;
+    const files = new Set(segmentLocalFiles(pagePath));
+    for (const spec of page.allowedClientImports) {
+      const resolved = resolveLocalSpec(pagePath, spec);
+      assert(resolved !== null, `Cleaner page ${page.route} allowed client import ${spec} resolves`);
+      if (resolved !== null) files.add(resolved);
+    }
+    const extraBytes = Array.from(files).reduce((sum, f) => sum + fs.statSync(f).size, 0);
+    const weight = cleanerWeight(fs.statSync(pagePath).size, extraBytes);
+    cleanerTable.push({ route: page.route, bytes: weight });
+    assert(
+      weight < CLEANER_BUDGET,
+      `Cleaner route ${page.route} critical weight under 64 KB (<65,536 bytes, actual: ${weight}; extra files: ${Array.from(files).map(rel).join(", ") || "none"})`
+    );
+  }
+  console.log("     ┌───────────────────────────┬──────────────┐");
+  console.log("     │ Cleaner route             │ Critical KB  │");
+  console.log("     ├───────────────────────────┼──────────────┤");
+  for (const row of cleanerTable) {
+    console.log(`     │ ${row.route.padEnd(25)} │ ${(row.bytes / 1024).toFixed(2).padStart(9)} KB │`);
+  }
+  console.log("     └───────────────────────────┴──────────────┘");
+  assert(cleanerTable.length === cleanerPages.length, `Cleaner budget table covers all ${cleanerPages.length} cleaner routes`);
+  const cleanerHome = cleanerTable.find((r) => r.route === "/cleaner");
+  assert(cleanerHome !== undefined, "The cleaner budget table includes /cleaner");
+  const fakeCleanerHeavy = (cleanerHome?.bytes ?? 0) + 24000;
+  assert(
+    fakeCleanerHeavy >= CLEANER_BUDGET,
+    `Negative sanity: the /cleaner weight plus an extra 24,000-byte file exceeds the 64 KB budget (got: ${fakeCleanerHeavy})`
+  );
 
   console.log("\n═══════════════════════════════════════════════════════");
   console.log(`Results: ${passed} passed, ${failed} failed`);

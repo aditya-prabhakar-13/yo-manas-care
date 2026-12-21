@@ -7,6 +7,7 @@ import {
   getArchivedComplaints,
 } from "@/lib/archive-query";
 import { TopBar } from "@/components/TopBar";
+import { SMC_NAV_LINKS } from "@/lib/smc-cleaning";
 import { CommentCard } from "../complaints/CommentCard";
 import { MealFilterBar } from "../complaints/MealFilterBar";
 
@@ -62,10 +63,7 @@ export default async function SmcArchivePage({
       <TopBar
         area="SMC"
         home="/smc"
-        links={[
-          { href: "/smc/complaints", label: "Active feed" },
-          { href: "/smc/archive", label: "Archive" },
-        ]}
+        links={SMC_NAV_LINKS}
         current="/smc/archive"
         logout={logoutSmcAction}
         meta={

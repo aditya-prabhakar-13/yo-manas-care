@@ -4,6 +4,7 @@ import { getSmcSession } from "@/lib/auth";
 import { logoutSmcAction } from "@/actions/smc-auth";
 import { getActiveComplaints } from "@/lib/complaints-query";
 import { TopBar } from "@/components/TopBar";
+import { SMC_NAV_LINKS } from "@/lib/smc-cleaning";
 import { CommentCard } from "./CommentCard";
 import { MealFilterBar } from "./MealFilterBar";
 
@@ -46,10 +47,7 @@ export default async function SmcComplaintsPage({
       <TopBar
         area="SMC"
         home="/smc"
-        links={[
-          { href: "/smc/complaints", label: "Active feed" },
-          { href: "/smc/archive", label: "Archive" },
-        ]}
+        links={SMC_NAV_LINKS}
         current="/smc/complaints"
         logout={logoutSmcAction}
         meta={

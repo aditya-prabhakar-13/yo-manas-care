@@ -1,11 +1,13 @@
 /**
  * Jose JWT session management.
  * Handles signing, verifying, and cookie management for
- * Boarder (14-day), SMC (7-day), Admin (24h) and Canteen (7-day) sessions.
+ * Boarder (14-day), SMC (7-day), Admin (24h), Canteen (7-day) and Cleaner
+ * (7-day) sessions.
  *
  * Every role is signed with the same JWT_SECRET, so a valid signature alone
  * does not say which role a token belongs to. Every convenience getter
- * (getBoarderSession, getSmcSession, getAdminSession, getCanteenSession) is
+ * (getBoarderSession, getSmcSession, getAdminSession, getCanteenSession,
+ * getCleanerSession) is
  * therefore role-checked: it returns null unless the payload's `role` equals
  * the getter's role exactly (NFR-08). The check runs after verification, so it
  * covers both the cookie path and the `tokenOverride` path.
@@ -65,7 +67,18 @@ export interface CanteenSession extends JWTPayload {
   username: string;
 }
 
-export type AnySession = BoarderSession | SmcSession | AdminSession | CanteenSession;
+export interface CleanerSession extends JWTPayload {
+  role: "cleaner";
+  cleanerUserId: number;
+  username: string;
+}
+
+export type AnySession =
+  | BoarderSession
+  | SmcSession
+  | AdminSession
+  | CanteenSession
+  | CleanerSession;
 
 // ─────────────────────────────────────────────────────────────────────────────
 // COOKIE NAMES
@@ -74,6 +87,7 @@ export const COOKIE_BOARDER = "boarder_session";
 export const COOKIE_SMC = "smc_session";
 export const COOKIE_ADMIN = "admin_session";
 export const COOKIE_CANTEEN = "canteen_session";
+export const COOKIE_CLEANER = "cleaner_session";
 
 // ─────────────────────────────────────────────────────────────────────────────
 // EXPIRY CONSTANTS (seconds)
@@ -82,6 +96,7 @@ export const BOARDER_SESSION_TTL = 14 * 24 * 60 * 60; // 14 days, non-sliding
 export const SMC_SESSION_TTL = 7 * 24 * 60 * 60;      // 7 days
 export const ADMIN_SESSION_TTL = 24 * 60 * 60;         // 24 hours
 export const CANTEEN_SESSION_TTL = 60 * 60 * 24 * 7;   // 7 days
+export const CLEANER_SESSION_TTL = 60 * 60 * 24 * 7;   // 7 days
 
 // ─────────────────────────────────────────────────────────────────────────────
 // SIGN TOKEN
@@ -187,4 +202,8 @@ export async function getAdminSession(tokenOverride?: string): Promise<AdminSess
 
 export async function getCanteenSession(tokenOverride?: string): Promise<CanteenSession | null> {
   return withRole(await getSession<CanteenSession>(COOKIE_CANTEEN, tokenOverride), "canteen");
+}
+
+export async function getCleanerSession(tokenOverride?: string): Promise<CleanerSession | null> {
+  return withRole(await getSession<CleanerSession>(COOKIE_CLEANER, tokenOverride), "cleaner");
 }

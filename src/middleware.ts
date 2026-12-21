@@ -5,6 +5,7 @@ import {
   COOKIE_SMC,
   COOKIE_ADMIN,
   COOKIE_CANTEEN,
+  COOKIE_CLEANER,
 } from "@/lib/auth";
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -14,15 +15,21 @@ import {
 // so canteen staff routes (/canteen/login, /canteen/desk, ...) are not swallowed.
 const BOARDER_PROTECTED = ["/", "/done", "/feedback", "/canteen"];
 // Boarder sub-trees: path equals the prefix or starts with prefix + "/".
-const BOARDER_PROTECTED_PREFIXES = ["/canteen/checkout", "/canteen/orders"];
+// "/cleaning" is the room cleaning boarder page (segment-bound, so "/cleaningx"
+// and the cleaner portal at "/cleaner" are not matched).
+const BOARDER_PROTECTED_PREFIXES = ["/canteen/checkout", "/canteen/orders", "/cleaning"];
 const BOARDER_AUTH_ROUTES = ["/login"];
 
-const SMC_PROTECTED = ["/smc/complaints", "/smc/archive"];
+const SMC_PROTECTED = ["/smc/complaints", "/smc/archive", "/smc/cleaning"];
 const SMC_AUTH_ROUTES = ["/smc"];
 
 // Canteen staff sub-trees: path equals the prefix or starts with prefix + "/".
 const CANTEEN_STAFF_PREFIXES = ["/canteen/desk", "/canteen/history", "/canteen/menu"];
 const CANTEEN_AUTH_ROUTE = "/canteen/login";
+
+// Cleaner portal: "/cleaner" exactly or "/cleaner/..." (segment-bound, so
+// "/cleanerx" is not matched), except the login page.
+const CLEANER_AUTH_ROUTE = "/cleaner/login";
 
 function matchesPrefix(pathname: string, prefixes: string[]): boolean {
   return prefixes.some((p) => pathname === p || pathname.startsWith(p + "/"));
@@ -37,6 +44,13 @@ function isBoarderProtected(pathname: string): boolean {
 
 function isCanteenStaffProtected(pathname: string): boolean {
   return matchesPrefix(pathname, CANTEEN_STAFF_PREFIXES);
+}
+
+function isCleanerProtected(pathname: string): boolean {
+  return (
+    (pathname === "/cleaner" || pathname.startsWith("/cleaner/")) &&
+    pathname !== CLEANER_AUTH_ROUTE
+  );
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -209,6 +223,34 @@ export async function middleware(request: NextRequest) {
     }
   }
 
+  // ── Cleaner routes ─────────────────────────────────────────────────────────
+  if (isCleanerProtected(pathname)) {
+    const token = request.cookies.get(COOKIE_CLEANER)?.value;
+    if (!token) {
+      return applySecurityHeaders(
+        NextResponse.redirect(new URL(CLEANER_AUTH_ROUTE, request.url))
+      );
+    }
+    const session = await verifyToken(token);
+    if (!session || (session as { role?: string }).role !== "cleaner") {
+      const response = NextResponse.redirect(new URL(CLEANER_AUTH_ROUTE, request.url));
+      response.cookies.delete(COOKIE_CLEANER);
+      return applySecurityHeaders(response);
+    }
+  }
+
+  if (pathname === CLEANER_AUTH_ROUTE) {
+    const token = request.cookies.get(COOKIE_CLEANER)?.value;
+    if (token) {
+      const session = await verifyToken(token);
+      if (session && (session as { role?: string }).role === "cleaner") {
+        return applySecurityHeaders(
+          NextResponse.redirect(new URL("/cleaner", request.url))
+        );
+      }
+    }
+  }
+
   // ── SMC routes ─────────────────────────────────────────────────────────────
   if (SMC_PROTECTED.some((p) => pathname.startsWith(p))) {
     const token = request.cookies.get(COOKIE_SMC)?.value;
@@ -270,6 +312,10 @@ export const config = {
     "/feedback",
     "/canteen",
     "/canteen/:path*",
+    "/cleaning",
+    "/cleaning/:path*",
+    "/cleaner",
+    "/cleaner/:path*",
     "/smc",
     "/smc/:path*",
     "/admin",
