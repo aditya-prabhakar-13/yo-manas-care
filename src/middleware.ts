@@ -17,10 +17,13 @@ const BOARDER_PROTECTED = ["/", "/done", "/feedback", "/canteen"];
 // Boarder sub-trees: path equals the prefix or starts with prefix + "/".
 // "/cleaning" is the room cleaning boarder page (segment-bound, so "/cleaningx"
 // and the cleaner portal at "/cleaner" are not matched).
-const BOARDER_PROTECTED_PREFIXES = ["/canteen/checkout", "/canteen/orders", "/cleaning"];
+// "/pantry" is the pantry booking boarder page (segment-bound, so "/pantryx"
+// is not matched).
+const BOARDER_PROTECTED_PREFIXES = ["/canteen/checkout", "/canteen/orders", "/cleaning", "/pantry"];
 const BOARDER_AUTH_ROUTES = ["/login"];
 
-const SMC_PROTECTED = ["/smc/complaints", "/smc/archive", "/smc/cleaning"];
+// "/smc/pantry" is the v4.0 staff pantry page.
+const SMC_PROTECTED = ["/smc/complaints", "/smc/archive", "/smc/cleaning", "/smc/pantry"];
 const SMC_AUTH_ROUTES = ["/smc"];
 
 // Canteen staff sub-trees: path equals the prefix or starts with prefix + "/".
@@ -314,6 +317,8 @@ export const config = {
     "/canteen/:path*",
     "/cleaning",
     "/cleaning/:path*",
+    "/pantry",
+    "/pantry/:path*",
     "/cleaner",
     "/cleaner/:path*",
     "/smc",

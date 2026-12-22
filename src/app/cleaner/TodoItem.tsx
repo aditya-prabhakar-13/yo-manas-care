@@ -56,9 +56,9 @@ export function TodoItem({
   const reasonId = `deny-reason-${id}`;
 
   return (
-    <details className="cl-item" id={"r-" + id} open={open || denyOpen}>
+    <details className="cl-item" id={"r-" + id} data-s={item.status} open={open || denyOpen}>
       <summary>
-        <span>{formatSlotRange(item.slotStart)}</span>
+        <span className="cl-time">{formatSlotRange(item.slotStart)}</span>
         <strong>{item.roomKey}</strong>
         <span className={statusTagClass(d)}>{d}</span>
       </summary>

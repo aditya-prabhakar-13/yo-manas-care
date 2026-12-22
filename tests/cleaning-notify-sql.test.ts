@@ -466,7 +466,11 @@ console.log("\n13. Mark notifications read");
     assert(q.sql.includes(`n."id" <= $`), `${name}: bounded by upToId`);
     assert(q.sql.includes(`RETURNING n."id"`), `${name}: returns ids`);
     assert((q.params as unknown[]).includes(99), `${name}: upToId bound`);
+    assert(q.sql.includes('n."request_id" IS NOT NULL'), `${name}: scoped to cleaning rows (request_id IS NOT NULL)`);
+    assert(!q.sql.includes("pantry_booking_id"), `${name}: never mentions pantry_booking_id`);
   }
+  const unscoped = s.sql.replace(' AND n."request_id" IS NOT NULL', "");
+  assert(unscoped !== s.sql && !unscoped.includes('n."request_id" IS NOT NULL'), "negative check: SQL without the scope is reported missing");
   assert((s.params as unknown[]).includes("student") && (s.params as unknown[]).includes(STUDENT), "student params");
   assert((c.params as unknown[]).includes("cleaner") && (c.params as unknown[]).includes(CLEANER), "cleaner params");
   const base = { recipient: "student" as const, recipientId: STUDENT, upToId: 99, now: P4_NOW };

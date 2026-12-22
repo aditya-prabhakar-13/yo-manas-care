@@ -25,6 +25,7 @@ export const SMC_NAV_LINKS = [
   { href: "/smc/complaints", label: "Active feed" },
   { href: "/smc/archive", label: "Archive" },
   { href: "/smc/cleaning", label: "Cleaning" },
+  { href: "/smc/pantry", label: "Pantry" },
 ] as const;
 
 export const SMC_CLEANING_FIELDS = { requestId: "requestId", note: "note" } as const;

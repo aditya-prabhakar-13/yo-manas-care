@@ -25,7 +25,7 @@ import {
   CANTEEN_SESSION_TTL,
   CLEANER_SESSION_TTL,
 } from "../src/lib/auth";
-import { getVerifiedAdminSession } from "../src/lib/admin-guard";
+import { getVerifiedAdminSession, getActiveAdmin } from "../src/lib/admin-guard";
 import { requireSmcRole, getVerifiedSmcSession, getActiveSmcUser } from "../src/lib/smc-guard";
 import { middleware } from "../src/middleware";
 
@@ -252,6 +252,93 @@ async function runTests() {
   assert(smcCsrf.status === 403, `Cross-origin POST /smc/cleaning is rejected with 403 (got ${smcCsrf.status})`);
   const complaintsOk = await smcGet("/smc/complaints", tokens.smc);
   assert(complaintsOk.status === 200, `GET /smc/complaints with the SMC token still passes (status ${complaintsOk.status})`);
+
+  // ── 6. Admin active guard (v4.0 pantry) ───────────────────────────────────
+  console.log("\n6. Admin active guard (v4.0 pantry)");
+  // Every case must return null before any DB call: the placeholder
+  // DATABASE_URL would throw, and a throw FAILS the assert (same as section 5).
+  const badAdminTokens: Array<[string, string]> = [
+    ["a garbage token", "not-a-jwt"],
+    ["a boarder token", tokens.boarder],
+    ["an smc token", tokens.smc],
+    ["a canteen token", tokens.canteen],
+    ["a cleaner token", tokens.cleaner],
+  ];
+  for (const [label, adminId] of [
+    ["adminId 0", 0],
+    ["adminId -1", -1],
+    ["adminId 1.5", 1.5],
+    ['adminId "1"', "1"],
+  ] as const) {
+    badAdminTokens.push([
+      `an admin-role token with ${label}`,
+      await signToken({ ...PAYLOADS.admin, adminId }, ADMIN_SESSION_TTL),
+    ]);
+  }
+  for (const [label, token] of badAdminTokens) {
+    let result: unknown = "threw";
+    try {
+      result = await getActiveAdmin(token);
+    } catch {
+      result = "threw";
+    }
+    assert(result === null, `getActiveAdmin(${label}) is null without touching the DB`);
+  }
+
+  const adminGuardSrc = readFileSync(path.join(__dirname, "..", "src", "lib", "admin-guard.ts"), "utf-8");
+  /** True when `first` appears and comes before the first `await db`. */
+  const beforeDb = (body: string, first: string) => {
+    const at = body.indexOf(first);
+    const dbAt = body.indexOf("await db");
+    return at !== -1 && dbAt !== -1 && at < dbAt;
+  };
+  const activeAdminBody = functionBody(adminGuardSrc, "getActiveAdmin");
+  assert(activeAdminBody.length > 0, "getActiveAdmin found in src/lib/admin-guard.ts");
+  assert(
+    beforeDb(activeAdminBody, "getVerifiedAdminSession("),
+    "getActiveAdmin calls getVerifiedAdminSession( before await db"
+  );
+  assert(
+    beforeDb(activeAdminBody, "Number.isInteger(session.adminId)"),
+    "getActiveAdmin checks Number.isInteger(session.adminId) before await db"
+  );
+  assert(activeAdminBody.includes("admins.isActive"), "getActiveAdmin selects admins.isActive");
+  assert(
+    activeAdminBody.includes("eq(admins.id, session.adminId)"),
+    "getActiveAdmin filters eq(admins.id, session.adminId)"
+  );
+
+  const verifiedAdminBody = functionBody(adminGuardSrc, "getVerifiedAdminSession");
+  assert(
+    verifiedAdminBody.includes("requireAdminRole(await getAdminSession(tokenOverride))"),
+    "getVerifiedAdminSession still returns requireAdminRole(await getAdminSession(tokenOverride))"
+  );
+  assert(!/\bdb\b/.test(verifiedAdminBody), "getVerifiedAdminSession body does not touch db");
+  const requireStart = adminGuardSrc.indexOf("export function requireAdminRole(");
+  const requireEnd = adminGuardSrc.indexOf("\nexport ", requireStart + 1);
+  const requireBody = requireStart === -1 ? "" : adminGuardSrc.slice(requireStart, requireEnd === -1 ? undefined : requireEnd);
+  assert(requireBody.length > 0, "requireAdminRole found in src/lib/admin-guard.ts");
+  assert(
+    requireBody.includes('session.role !== "admin"') &&
+      requireBody.includes('typeof session.adminId !== "number"') &&
+      requireBody.includes("session.username.length === 0"),
+    "requireAdminRole keeps its role, username and adminId checks"
+  );
+  assert(!/\bdb\b/.test(requireBody), "requireAdminRole body does not touch db");
+
+  // Negative samples: the matchers must flag a broken guard.
+  const dbFirst =
+    "export async function getActiveAdmin(t?: string) {\n  const [row] = await db.select({ isActive: admins.isActive }).from(admins);\n  const session = await getVerifiedAdminSession(t);\n}";
+  assert(
+    !beforeDb(functionBody(dbFirst, "getActiveAdmin"), "getVerifiedAdminSession("),
+    "negative sample: await db before getVerifiedAdminSession( is flagged"
+  );
+  const noActive =
+    "export async function getActiveAdmin(t?: string) {\n  const session = await getVerifiedAdminSession(t);\n  const [row] = await db.select({ username: admins.username }).from(admins).where(eq(admins.id, session.adminId));\n}";
+  assert(
+    !functionBody(noActive, "getActiveAdmin").includes("admins.isActive"),
+    "negative sample: a body without admins.isActive is flagged"
+  );
 
   console.log(`\n📊 Results: ${passed} passed, ${failed} failed`);
   if (failed > 0) process.exit(1);

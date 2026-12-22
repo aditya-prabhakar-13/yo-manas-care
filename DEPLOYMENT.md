@@ -1,10 +1,10 @@
-# Manas Hostel Portal (Mess Feedback + Canteen Ordering + Room Cleaning) — Production Deployment & Operations Guide
+# Manas Hostel Portal (Mess Feedback + Canteen Ordering + Room Cleaning + Pantry Booking): Production Deployment & Operations Guide
 
-> Covers v1.0 (Mess Feedback), v2.0 (Canteen Ordering) and v3.0 (Room Cleaning). For a **fresh** deployment follow §3–§4. To **upgrade an existing v1.0 deployment to v2.0**, follow §6. To **upgrade an existing v2.0 deployment to v3.0**, follow §7.
+> Covers v1.0 (Mess Feedback), v2.0 (Canteen Ordering), v3.0 (Room Cleaning) and v4.0 (Pantry Booking). For a **fresh** deployment follow §3 to §4. To **upgrade an existing v1.0 deployment to v2.0**, follow §6. To **upgrade an existing v2.0 deployment to v3.0**, follow §7. To **upgrade an existing v3.0 deployment to v4.0**, follow §8.
 
 ## 1. System Architecture Overview
 
-The **Manas Hostel Portal** (Mess Feedback + Canteen Ordering + Room Cleaning) is engineered for high performance, zero-cost serverless hosting, and resilience:
+The **Manas Hostel Portal** (Mess Feedback + Canteen Ordering + Room Cleaning + Pantry Booking) is engineered for high performance, zero-cost serverless hosting, and resilience:
 - **Frontend & Server Actions**: Next.js 15 (App Router, React 19, TypeScript) hosted on **Vercel Hobby Tier** (Zero Cost).
 - **Database**: Serverless PostgreSQL hosted on **Neon Free Tier** (Zero Redis, Zero Paid Addons).
 - **Design System**: Sticker (see `DESIGN.md`): tokenised palette and radii in `src/app/globals.css`, system faces only, critical payload < 50 KB.
@@ -39,10 +39,11 @@ The **Manas Hostel Portal** (Mess Feedback + Canteen Ordering + Room Cleaning) i
 
 ### Step 2: Run Drizzle Migrations
 
-Apply the committed migrations to create all 20 tables:
+Apply the committed migrations to create all 23 tables:
 - v1.0 (9): `students`, `complaints`, `smc_users`, `admins`, `gala_dates`, `login_attempts`, `submission_log`, `lockouts`, `audit_log`
 - v2.0 canteen (5): `canteen_users`, `menu_items`, `canteen_settings`, `canteen_orders`, `canteen_order_items` (plus the `students.phone` column)
 - v3.0 cleaning (6): `cleaner_users`, `cleaning_settings`, `cleaning_slot_blocks`, `cleaning_requests`, `cleaning_request_events`, `notifications`
+- v4.0 pantry (3): `pantry_bookings`, `pantry_settings`, `pantry_availability_events` (plus the nullable `notifications.pantry_booking_id` column)
 
 With `DATABASE_URL` in `.env.local` pointing at the production database, run from your own machine:
 
@@ -59,6 +60,7 @@ npm run db:migrate
 | `0002_pretty_pride` | `menu_items.half_price` (optional half-portion price) |
 | `0003_faulty_makkari` | `canteen_order_items.portion` (`half` / `full`, default `full`) |
 | `0004_cleaning_v3` | Room cleaning tables (cleaner accounts, settings, disabled slots, requests, status events, notifications), including the partial unique indexes that allow one room per slot and one open request per room |
+| `0005_pantry_v4` | Pantry booking tables (bookings, the settings row, availability history), the partial unique index that allows one active booking, and the additive notifications change (nullable `request_id`, new `pantry_booking_id`); seeds the settings row as enabled |
 
 Migrations are run manually by an operator; the Vercel build does **not** run them.
 
@@ -138,6 +140,9 @@ These are the **7** production variables. v2.0 adds no new production variable. 
 ### 7. Room Cleaning (v3.0)
 - Check the cleaning schedule, create cleaner accounts at `/admin/cleaning` and have each cleaner install the cleaner app. The full steps are in §7.5–§7.7 below.
 
+### 8. Pantry Booking (v4.0)
+- Nothing to set up. Booking starts enabled, because the migration seeds the settings row. The SMC and admins manage the pantry at `/smc/pantry` and `/admin/pantry`. The full steps are in §8 below.
+
 ---
 
 ## 5. Operations & Maintenance
@@ -160,6 +165,9 @@ These are the **7** production variables. v2.0 adds no new production variable. 
 
 ### Room Cleaning Expiry
 - There is no scheduled job for room cleaning: unfinished bookings are expired by a lazy sweep the next time any cleaning page or action runs (§7.9).
+
+### Pantry bookings never end on their own
+- There is no cron and no auto-end for pantry bookings. A forgotten booking stays active until the SMC or an admin closes it (§8.5).
 
 ---
 
@@ -264,7 +272,7 @@ v3.0 adds room cleaning: boarders book a cleaning slot, cleaners work from their
 - The cleaner app has its own manifest, `/manifest-cleaner.json` (scope and start URL `/cleaner`), separate from the boarder app, so it opens straight to the cleaner to-do list.
 
 ### 7.8 Service worker
-- The service worker cache is now `smc-complaint-v7`. The pages `/cleaner`, `/cleaning`, `/smc/cleaning` and `/admin/cleaning` are **never cached**, because they show phone numbers and approval IPs.
+- v3.0 moved the service worker cache to `smc-complaint-v7`. v4.0 moves it again, to `smc-complaint-v8` (§8.6). The pages `/cleaner`, `/cleaning`, `/smc/cleaning` and `/admin/cleaning` are **never cached**, because they show phone numbers and approval IPs.
 - After deploying, reload the site twice (or unregister the old worker in DevTools → Application → Service workers) so the browser drops the v6 cache.
 
 ### 7.9 How expiry works
@@ -285,3 +293,62 @@ v3.0 adds room cleaning: boarders book a cleaning slot, cleaners work from their
 ### 7.11 Rollback
 - The migration is additive, so rolling back means redeploying the previous (v2.0) build on Vercel. The v2.0 code leaves the cleaning tables unused.
 - **Do not drop** the cleaning tables; leave them in place for the next upgrade. If data itself must be restored, use the Neon branch from §7.1.
+
+---
+
+## 8. Upgrading an existing v3.0 deployment to v4.0 (Pantry Booking)
+
+v4.0 adds pantry booking: a boarder books the hostel pantry, ends the booking when done, and the SMC or an admin can close a forgotten booking or disable booking for a while. The schema change is **additive** (migration `0005_pantry_v4`): three new tables and an additive change to `notifications`. No v1.0, v2.0 or v3.0 data is changed. Upgrading from an older version? Run §6 and §7 first. One migrate run covers all of them.
+
+### 8.1 Back up first
+- Create a **Neon branch** of the production database (Neon Dashboard → Branches → Create branch) as a point-in-time copy, and/or
+- Download full backups from `/admin/export` (complaints, roster, audit trail, security logs).
+
+### 8.2 Apply migration 0005 before deploying
+1. On your own machine, set `DATABASE_URL` in `.env.local` to the **production** pooled connection string (never commit it).
+2. Run:
+   ```bash
+   npm run db:migrate
+   ```
+   It applies `0005_pantry_v4`, which creates `pantry_bookings` (with the partial unique index `pantry_bookings_one_active_uq`, which allows one active booking), `pantry_settings` (seeded with one row, booking enabled) and `pantry_availability_events`. It also makes `notifications.request_id` nullable, adds `notifications.pantry_booking_id`, and adds a CHECK that each notification links to exactly one of the two. It is additive. Migrations that are already recorded are skipped, so re-running it is safe.
+
+   As of 2026-12-22, `0005_pantry_v4` is already applied to the production Neon database, so `npm run db:migrate` reports nothing to apply there. Running it again before deploying is safe and confirms it.
+3. Do **not** run `npm run db:generate` (developer-only), and **never run `npm run db:seed` against production**.
+4. Point `.env.local` back at your development database.
+
+> ⚠ **Run the migration before deploying the v4.0 code.** If the v4.0 build goes live first, `/pantry`, `/smc/pantry` and `/admin/pantry` fail with Postgres error **42P01** (relation does not exist) until the migration has run.
+
+### 8.3 Deploy
+- Deploy the v4.0 build on Vercel (push to the production branch or redeploy). v4.0 adds **no new environment variables**. The 7 production variables from §3 Step 3 are unchanged.
+
+### 8.4 Verify (smoke test)
+1. v1.0 still works: boarder login opens the home **chooser** at `/`, and a complaint can be submitted at `/feedback`.
+2. v2.0 still works: the canteen desk at `/canteen/desk` loads for canteen staff.
+3. v3.0 still works: the **Room cleaning** tile opens `/cleaning`, and `/admin/cleaning` loads for an admin.
+4. v4.0: the home chooser shows the **Pantry booking** tile, and `/pantry` shows **Available**. `/smc/pantry` loads for the SMC and `/admin/pantry` loads for an admin.
+
+### 8.5 Operating the pantry
+- **Close booking**: the SMC or an admin ends a boarder's active booking. The reason is optional, up to 200 characters. The close is audited, and the boarder gets an in-app notice on `/pantry`.
+- **Disable booking**: stops new bookings. A reason is required. Disabling never ends an active booking: close it separately if needed.
+- **Enable booking**: allows bookings again.
+- **History**: bookings at `/smc/pantry/history` and `/admin/pantry/history`. Admins also see the availability history at `/admin/pantry/availability` and the pantry audit at `/admin/pantry/audit`.
+- There is **no cron** and **no auto-end**. A booking stays active until the boarder ends it or the SMC or an admin closes it. The "Open over 3 h" tag on the staff pages is display only: it never ends a booking.
+
+### 8.6 Service worker
+- The service worker cache is `smc-complaint-v8`. The pages `/pantry`, `/smc/pantry` and `/admin/pantry` are **never cached**, because they show who holds the pantry. The v3.0 pages that were never cached stay that way.
+- After deploying, reload the site twice (or unregister the old worker in DevTools → Application → Service workers) so the browser drops the v7 cache.
+
+### 8.7 Security, concurrency and known limits
+- **Guarded SQL**: every booking and availability change is one guarded SQL statement. The partial unique index `pantry_bookings_one_active_uq` allows only one active booking. Staff writes re-check, inside the same statement, that the SMC or admin account is still active.
+- **Races**: the five races (two boarders booking at once, Disable vs Book, owner End vs staff Close, Book vs Close, two Disables or two Enables) are proven on a local PostgreSQL 17 harness with real concurrent connections (`tests/db/pantry.pgcheck.ts`).
+- **Known limits**:
+  - (a) Accepted residual risk: the neon-http driver path for a lost booking race (unique violation `23505` on `pantry_bookings_one_active_uq`, mapped to "Someone just booked the pantry.") and the partial unique index itself are proven only on local PostgreSQL, not live on Neon. If the mapping ever fails, the boarder sees a generic failure message, but the database index still prevents two active bookings.
+  - (b) Older admin areas outside the pantry still do not re-check `admins.isActive`, so a deactivated admin's unexpired 24 h session keeps working there until it expires. The pantry pages and writes do re-check it.
+  - (c) Opening `/pantry` marks the closure notices it shows as read (on a GET), and it shows at most 5 of them.
+  - (d) Notifications are in-app only: no SMS, push or email, and no hostel-wide broadcast.
+  - (e) The physical key register is not digitised, and there is no guard account.
+
+### 8.8 Rollback
+- The migration is additive, so rolling back means redeploying the previous (v3.0) build on Vercel. The v3.0 code leaves the pantry tables unused.
+- The v3.0 notification readers inner-join `cleaning_requests`, so pantry notification rows are never listed or counted there. One side effect: opening `/cleaning/notifications` on v3.0 marks the boarder's unread notifications up to the newest one shown as read, and that can include older pantry notices.
+- **Do not drop** the pantry tables or the new `notifications.pantry_booking_id` column, and leave `notifications.request_id` nullable. Keep them in place for the next upgrade. If data itself must be restored, use the Neon branch from §8.1.

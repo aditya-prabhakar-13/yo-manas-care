@@ -256,6 +256,65 @@ function runTests() {
     "negative copy still skips /smc/cleaning (only \"/admin/cleaning\" was removed)"
   );
 
+  // ── Pantry (v4.0): booking names, roll numbers and rooms, never cached ──
+  assert(sw.cacheName !== "smc-complaint-v7", "CACHE_NAME bumped from smc-complaint-v7 (pantry added)");
+  for (const p of ["/pantry", "/smc/pantry", "/admin/pantry"]) {
+    assert(!!prefixMatch && prefixMatch[0].includes(`"${p}"`), `NO_CACHE_PREFIXES line lists "${p}"`);
+  }
+  for (const url of [
+    "https://x.test/pantry",
+    "https://x.test/pantry?confirm=book",
+    "https://x.test/pantry?ended=P-3",
+    "https://x.test/smc/pantry",
+    "https://x.test/admin/pantry",
+    "https://x.test/admin/pantry/history",
+    "https://x.test/smc/pantry/history",
+    "https://x.test/smc/pantry/history?who=asha&page=2",
+    "https://x.test/admin/pantry/availability",
+    "https://x.test/admin/pantry/audit?action=pantry_booking_closed",
+  ]) {
+    assert(!sw.respondsTo("GET", url), `GET ${url} is not intercepted (never cached)`);
+  }
+  assert(
+    sw.respondsTo("GET", "https://x.test/pantryx"),
+    "GET /pantryx is intercepted (segment bound, not a prefix match)"
+  );
+  assert(
+    sw.respondsTo("GET", "https://x.test/smc/pantryx/history"),
+    "GET /smc/pantryx/history is intercepted (segment bound, not a prefix match)"
+  );
+  assert(
+    sw.respondsTo("GET", "https://x.test/smc/complaints"),
+    "GET /smc/complaints is still intercepted (the prefix is exact, not \"/smc\")"
+  );
+  // Remove only the exact "/pantry" entry: both patterns need a quote right
+  // before "/pantry", so "/smc/pantry" and "/admin/pantry" stay.
+  const noPantrySource = swSource.replace(
+    prefixLine,
+    (line) => line.replace(/,\s*"\/pantry"/, "").replace(/"\/pantry",\s*/, "")
+  );
+  assert(noPantrySource !== swSource, "negative copy without \"/pantry\" differs from the real source");
+  const noPantryLine = noPantrySource.match(prefixLine)?.[0] ?? "";
+  assert(
+    !noPantryLine.includes('"/pantry"') &&
+      noPantryLine.includes('"/smc/pantry"') &&
+      noPantryLine.includes('"/admin/pantry"'),
+    "negative copy dropped only the exact \"/pantry\" entry"
+  );
+  const noPantry = loadServiceWorker(noPantrySource);
+  assert(
+    noPantry.respondsTo("GET", "https://x.test/pantry"),
+    "negative: without \"/pantry\" in NO_CACHE_PREFIXES, GET /pantry IS intercepted"
+  );
+  assert(
+    !noPantry.respondsTo("GET", "https://x.test/cleaning"),
+    "negative copy still skips /cleaning (only \"/pantry\" was removed)"
+  );
+  assert(
+    !noPantry.respondsTo("GET", "https://x.test/smc/pantry"),
+    "negative copy still skips /smc/pantry (only \"/pantry\" was removed)"
+  );
+
   console.log("\n═══════════════════════════════════════════════════════");
   console.log(`Results: ${passed} passed, ${failed} failed`);
   if (failed > 0) {

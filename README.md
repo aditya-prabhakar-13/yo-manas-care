@@ -9,8 +9,8 @@
 [![Infra Cost](https://img.shields.io/badge/Infra_Cost-$0.00_Zero_Recurring-black?style=flat)](#zero-cost-serverless-architecture)
 [![License](https://img.shields.io/badge/License-MIT-black?style=flat)](LICENSE)
 
-> **High-speed, zero-cost mess complaint, canteen ordering and room cleaning management portal engineered for Manas Hostel, Indian Institute of Technology (IIT) Guwahati.**  
-> Built for instant dining-table QR code scanning by hostel boarders, active review and archival by the Services Managing Committee (SMC), and full administrative governance by Hostel Management. Since v3.0, boarders also book room cleaning slots that hostel cleaners work through in their own app.
+> **High-speed, zero-cost mess complaint, canteen ordering, room cleaning and pantry booking management portal engineered for Manas Hostel, Indian Institute of Technology (IIT) Guwahati.**  
+> Built for instant dining-table QR code scanning by hostel boarders, active review and archival by the Services Managing Committee (SMC), and full administrative governance by Hostel Management. Since v3.0, boarders also book room cleaning slots that hostel cleaners work through in their own app, and since v4.0 they book the hostel pantry.
 
 ---
 
@@ -34,15 +34,18 @@
   - [SMC Route Specifications](#smc-route-specifications)
   - [Admin Route Specifications](#admin-route-specifications)
   - [Room Cleaning Route Specifications (v3.0)](#room-cleaning-route-specifications-v30)
+  - [Pantry Booking Route Specifications (v4.0)](#pantry-booking-route-specifications-v40)
   - [API Export Specifications](#api-export-specifications)
-- [Database Schema (20 PostgreSQL Tables)](#-database-schema-20-postgresql-tables)
+- [Database Schema (23 PostgreSQL Tables)](#-database-schema-23-postgresql-tables)
   - [Entity Relationship Diagram](#entity-relationship-diagram)
   - [Schema Definitions & Snapshot Immutability](#schema-definitions--snapshot-immutability)
   - [v3.0 Room Cleaning Tables](#v30-room-cleaning-tables-6-new-20-total)
+  - [v4.0 Pantry Booking Tables](#v40-pantry-booking-tables-3-new-23-total)
 - [Security Architecture & Hardening](#-security-architecture--hardening)
 - [Design System & Performance Budget](#-design-system--performance-budget)
 - [Core Business Logic & Algorithms](#-core-business-logic--algorithms)
   - [4. Room Cleaning Rules (v3.0)](#4-room-cleaning-rules-v30)
+  - [5. Pantry Booking Rules (v4.0)](#5-pantry-booking-rules-v40)
 - [Repository Structure](#-repository-structure)
 - [Environment Variables Reference](#-environment-variables-reference)
 - [Local Setup & Development](#-local-setup--development)
@@ -66,10 +69,12 @@ The **Manas Mess Complaint Portal** provides a frictionless table-side feedback 
 2. **SMC Representatives** inspect an active, Reddit-style complaint feed filtered by meal in real time during dining hours.
 3. **Hostel Administrators** govern the system with bulk CSV/XLSX roster delta synchronization, Gala Dinner schedule overrides, moderation controls, immutable audit logging, and serverless Excel/PDF export pipelines.
 
-### Three services, one sign-in
-After signing in, a boarder picks a service on the home chooser at `/`: **Mess Feedback** (v1.0), **Canteen Ordering** (v2.0) or **Room Cleaning** (v3.0).
+### Four services, one sign-in
+After signing in, a boarder picks a service on the home chooser at `/`: **Mess Feedback** (v1.0), **Canteen Ordering** (v2.0), **Room Cleaning** (v3.0) or **Pantry Booking** (v4.0).
 
 **Room Cleaning (v3.0)**: boarders book a 20-minute cleaning slot for their room. Cleaners work through a To-Do list in their own installable app (PWA) at `/cleaner`. When a cleaner marks a job done, one occupant approves it, or the SMC resolves it if nobody does. A room can book again 14 days after its last completed cleaning. Boarders and cleaners get in-app notifications (no SMS or push).
+
+**Pantry Booking (v4.0)**: boarders book the hostel pantry from the portal, show the active booking at the security desk to collect the keys, and end the booking after returning them. Everyone sees whether the pantry is free. Only one booking can be active at a time, and the database enforces this. The SMC and admins can close a forgotten booking and disable booking with a reason. There is no new login and no guard account.
 
 ---
 
@@ -223,15 +228,18 @@ The application partitions functionality into **five authenticated user planes**
 │  • /feedback (Complaint Form) │  • /smc/archive (Monthly) │  • /admin/roster (CSV/XLSX) │
 │  • /done (Confirmation)       │  • /smc/forgot (Support)  │  • /admin/smc (Provision)   │
 │  • /canteen (Menu & Cart)     │  • /smc/cleaning (v3.0)   │  • /admin/gala (Scheduler)  │
-│  • /canteen/checkout          │                           │  • /admin/complaints (Mod)  │
-│  • /canteen/orders (+ /[id])  │                           │  • /admin/logs (Lockouts)   │
+│  • /canteen/checkout          │  • /smc/pantry (v4.0)     │  • /admin/complaints (Mod)  │
+│  • /canteen/orders (+ /[id])  │    + history              │  • /admin/logs (Lockouts)   │
 │  • /cleaning (v3.0 Booking)   │                           │  • /admin/export (Backups)  │
 │  • /cleaning/notifications    │                           │  • /admin/qr (Standees)     │
-│                               │                           │  • /admin/canteen (Canteen) │
+│  • /pantry (v4.0 Booking)     │                           │  • /admin/canteen (Canteen) │
 │                               │                           │  • /admin/cleaning (v3.0)   │
 │                               │                           │    + schedule, bookings,    │
 │                               │                           │    bookings/[id],           │
 │                               │                           │    approvals, slots, audit  │
+│                               │                           │  • /admin/pantry (v4.0)     │
+│                               │                           │    + history, availability, │
+│                               │                           │    audit                    │
 ├───────────────────────────────┴───────────────────────────┴─────────────────────────────┤
 │                            Canteen Staff Routes (v2.0)                                  │
 │  • /canteen/login   • /canteen/desk (Live Queue)   • /canteen/history   • /canteen/menu │
@@ -249,7 +257,7 @@ The application partitions functionality into **five authenticated user planes**
 | Path | Methods | Middleware Guard | Description |
 |---|---|---|---|
 | [`/login`](src/app/login/page.tsx) | `GET` | Public (redirects to `/` if authenticated) | Boarder authentication via Block, Room, and Roll number against the active student roster. |
-| [`/`](src/app/page.tsx) | `GET` | Boarder Session (`boarder_session`) | Post-login home chooser: **Mess Feedback** or **Canteen Ordering**. |
+| [`/`](src/app/page.tsx) | `GET` | Boarder Session (`boarder_session`) | Post-login home chooser with four tiles: **Mess Feedback**, **Canteen Ordering**, **Room Cleaning** and **Pantry Booking** (with a live status tag and an unread badge for closure notices). |
 | [`/feedback`](src/app/feedback/page.tsx) | `GET` | Boarder Session (`boarder_session`) | Core complaint form with read-only student details banner, dynamic meal radios, 2000-char counter, and honeypot. |
 | [`/done`](src/app/done/page.tsx) | `GET` | Boarder Session (`boarder_session`) | Submission confirmation receipt with quick links to file another complaint or log out. |
 | [`/canteen`](src/app/canteen/page.tsx) | `GET` | Boarder Session (`boarder_session`) | Canteen Open/Closed banner, menu with Half/Full portions and cart. The menu is browsable while Closed; ordering is not. |
@@ -258,6 +266,7 @@ The application partitions functionality into **five authenticated user planes**
 | [`/canteen/orders/[id]`](src/app/canteen/orders/[id]/page.tsx) | `GET` | Boarder Session (`boarder_session`) | Single order detail; the student can cancel while the order is still Placed. |
 | [`/cleaning`](src/app/cleaning/page.tsx) | `GET` | Boarder Session (`boarder_session`) | Room Cleaning (v3.0): the room from the live roster, eligibility or the next eligible date, bookable slots for today + 2 days, the current request (cancel before the slot starts, approve once marked done) and the room's history. |
 | [`/cleaning/notifications`](src/app/cleaning/notifications/page.tsx) | `GET` | Boarder Session (`boarder_session`) | Room Cleaning notifications for the boarder's current room; opening the page marks the listed rows read. |
+| [`/pantry`](src/app/pantry/page.tsx) | `GET` | Boarder Session (`boarder_session`) | Pantry Booking (v4.0): **Available**, **Occupied** (start time and duration only, never who holds it) or **Temporarily unavailable** with the reason; **Book pantry** and **End booking**, each behind a confirmation dialog; the owner's active booking confirmation card; the boarder's own booking history; closure notices. |
 
 ### 2. SMC Routes (Mess Committee)
 | Path | Methods | Middleware Guard | Description |
@@ -267,6 +276,8 @@ The application partitions functionality into **five authenticated user planes**
 | [`/smc/archive`](src/app/smc/archive/page.tsx) | `GET` | SMC or Admin Session | Monthly complaint archive grouped chronologically by Month-Year with pagination and export triggers. |
 | [`/smc/forgot`](src/app/smc/forgot/page.tsx) | `GET` | Public | Support contact guidance page for SMC representatives who forgot their credentials. |
 | [`/smc/cleaning`](src/app/smc/cleaning/page.tsx) | `GET` | SMC Session (`smc_session`), active account | Room Cleaning (v3.0): every cleaning awaiting approval, with call links for the booker, the occupants and the cleaners; mark **Cleaned** or **Cancel cleaning** (audited). |
+| [`/smc/pantry`](src/app/smc/pantry/page.tsx) | `GET` | SMC Session (`smc_session`), active account | Pantry Booking (v4.0): pantry status and the full active booking; **Close booking** (optional reason; audited, boarder notified), **Disable booking** (reason required) and **Enable booking**. |
+| [`/smc/pantry/history`](src/app/smc/pantry/history/page.tsx) | `GET` | SMC Session (`smc_session`), active account | Pantry Booking (v4.0): booking history with filters (date range, name or roll number, block or room, status, closed by), 25 a page. |
 
 ### 3. Administration Routes (Hostel Authority)
 | Path | Methods | Middleware Guard | Description |
@@ -288,6 +299,10 @@ The application partitions functionality into **five authenticated user planes**
 | [`/admin/cleaning/approvals`](src/app/admin/cleaning/approvals/page.tsx) | `GET` | Admin Session (`admin_session`) | Read-only view of the cleanings awaiting approval (the same queue the SMC resolves). |
 | [`/admin/cleaning/slots`](src/app/admin/cleaning/slots/page.tsx) | `GET` | Admin Session (`admin_session`) | Slot overview per day: free, booked, disabled and past slots. |
 | [`/admin/cleaning/audit`](src/app/admin/cleaning/audit/page.tsx) | `GET` | Admin Session (`admin_session`) | Room Cleaning audit log (cleaner accounts, schedule changes, SMC decisions), filterable by action. |
+| [`/admin/pantry`](src/app/admin/pantry/page.tsx) | `GET` | Admin Session (`admin_session`), active account | Pantry Booking (v4.0): pantry status and the full active booking; **Close booking** (optional reason; audited, boarder notified), **Disable booking** (reason required) and **Enable booking**. |
+| [`/admin/pantry/history`](src/app/admin/pantry/history/page.tsx) | `GET` | Admin Session (`admin_session`), active account | Pantry Booking (v4.0): booking history with filters (date range, name or roll number, block or room, status, closed by), 25 a page. |
+| [`/admin/pantry/availability`](src/app/admin/pantry/availability/page.tsx) | `GET` | Admin Session (`admin_session`), active account | Pantry Booking (v4.0): availability history, every Disable and Enable with reason, who and when, 50 a page. |
+| [`/admin/pantry/audit`](src/app/admin/pantry/audit/page.tsx) | `GET` | Admin Session (`admin_session`), active account | Pantry Booking (v4.0): pantry audit log (booking closed, disabled, enabled) with an action filter, 50 a page. |
 
 ### 3a. Canteen Staff Routes (v2.0)
 | Path | Methods | Middleware Guard | Description |
@@ -532,6 +547,39 @@ Shared rules for every Room Cleaning page and action:
 
 ---
 
+### Pantry Booking Route Specifications (v4.0)
+
+Shared rules for every pantry page and action:
+- **Server rendered, one read per load**: the pages read the pantry status from the server on every load. Confirmation dialogs open from `?confirm=` links, so they work without JavaScript, and a dialog is offered only for the current state.
+- **20 s refresh**: the boarder page and the SMC and admin status pages mount `CleanerLiveRefresh`, which re-reads the server about every 20 s while the tab is visible and never while a form field has focus. There are no websockets.
+- **No client-supplied identities**: the student, SMC and admin ids come from the session. A booking id from a form is only a lookup key that the SQL re-checks (a boarder can end only their own active booking).
+
+#### Boarder: `GET /pantry`
+- **Components**: [`src/app/pantry/page.tsx`](src/app/pantry/page.tsx), [`PantryState.tsx`](src/app/pantry/PantryState.tsx), [`ConfirmDialog.tsx`](src/app/pantry/ConfirmDialog.tsx), [`PantryHistory.tsx`](src/app/pantry/PantryHistory.tsx), [`PantryNotices.tsx`](src/app/pantry/PantryNotices.tsx)
+- **Guard**: `getVerifiedBoarderSession` (role-checked `boarder_session`) plus a fresh check that the boarder's roster row is active. An inactive boarder sees a notice and cannot book.
+- **States**:
+  - **Available**: the status, a **Book pantry** button and the key instructions.
+  - **Occupied**, seen by other boarders: "The pantry is currently occupied. Please check again later." with the start time and the duration so far. No name, room, roll number or phone (ADR-v4-02).
+  - **Own active booking**: the confirmation card ("Active pantry booking", name, roll number, block and room, the reference `P-` followed by the id, the date, start time and running duration) with **End booking**.
+  - **Temporarily unavailable**: booking is disabled and nobody holds the pantry; the reason is shown. While the pantry is occupied and booking is disabled, a "Booking disabled" note with the reason is shown as well.
+- **Dialogs**: Book asks for confirmation. End asks "Have you returned the pantry keys to the security desk?" with Go back and Confirm and end booking.
+- **Also shown**: the boarder's own past bookings (date, start, end, duration and how it was closed; the latest 20) and up to 5 closure notices from the SMC or an admin, which opening the page marks read.
+- **Server Actions** ([`src/actions/pantry-boarder.ts`](src/actions/pantry-boarder.ts)): `bookPantryAction` and `endPantryBookingAction`. Each is one guarded statement.
+
+#### SMC: `GET /smc/pantry` and `GET /smc/pantry/history`
+- **Components**: [`src/app/smc/pantry/page.tsx`](src/app/smc/pantry/page.tsx), [`src/app/smc/pantry/history/page.tsx`](src/app/smc/pantry/history/page.tsx), shared with the admin pages from [`src/components/pantry/`](src/components/pantry/)
+- **Guard**: `getActiveSmcUser` (role-checked `smc_session` plus a fresh `smc_users.is_active` check). A deactivated account sees no pantry data.
+- **Shown**: the pantry status and the full active booking (name, roll number, block and room, start and running duration, with an "Open over 3 h" tag that is display only); the booking history with filters (date range, name or roll number, block or room, status, closed by), 25 a page.
+- **Server Actions** ([`src/actions/pantry-smc.ts`](src/actions/pantry-smc.ts)): `closePantryBookingBySmcAction` (optional reason, up to 200 characters; audited, the boarder is notified), `disablePantryBookingBySmcAction` (reason required) and `enablePantryBookingBySmcAction`.
+
+#### Admin: `GET /admin/pantry` and its sub-routes
+- **Components**: [`src/app/admin/pantry/`](src/app/admin/pantry/) (Status, Bookings history, Availability history, Audit log), linked by [`PantryAdminTabs.tsx`](src/components/pantry/PantryAdminTabs.tsx)
+- **Guard**: `getVerifiedAdminSession` and then `getActiveAdmin` (a fresh `admins.is_active` check). A deactivated admin sees no pantry data.
+- **Shown**: everything the SMC sees, plus `/admin/pantry/availability` (every Disable and Enable with the reason, who and when, 50 a page) and `/admin/pantry/audit` (booking closed, disabled and enabled entries with an action filter, 50 a page).
+- **Server Actions** ([`src/actions/pantry-admin.ts`](src/actions/pantry-admin.ts)): `closePantryBookingByAdminAction`, `disablePantryBookingByAdminAction` and `enablePantryBookingByAdminAction`, with the same rules as the SMC actions.
+
+---
+
 ### API Export Specifications
 
 #### `GET /api/export/complaints`
@@ -554,7 +602,7 @@ Shared rules for every Room Cleaning page and action:
 
 ---
 
-## 🗄️ Database Schema (20 PostgreSQL Tables)
+## 🗄️ Database Schema (23 PostgreSQL Tables)
 
 ### Entity Relationship Diagram
 
@@ -775,6 +823,15 @@ v3.0 (migration [`drizzle/0004_cleaning_v3.sql`](drizzle/0004_cleaning_v3.sql), 
 
 **Room key normalisation.** There is no rooms table. A room is identified by `room_key = UPPER(TRIM(block))-UPPER(TRIM(room_number))`, so `b-223 ` and `B-223` are the same room, while `B-223` and `C-223` are different rooms. Occupants are derived live from the active roster. Requests, history and the 14-day cooldown belong to the room key, so they survive occupant changes.
 
+#### v4.0 Pantry Booking Tables (3 new, 23 total)
+v4.0 (migration [`drizzle/0005_pantry_v4.sql`](drizzle/0005_pantry_v4.sql), additive only) adds:
+
+21. **`pantry_bookings`**: One row per booking, never deleted. It stores the `student_id` with `name_snapshot`, `roll_number_snapshot` and `block_room_snapshot` frozen at booking, the `status` (CHECK `active` or `ended`), `started_at` and `ended_at`, and who closed it (`closed_by_type` CHECK `boarder`, `smc` or `admin`, `closed_by_id`, optional `close_reason`). Lifecycle CHECKs: an active row has no end fields and an ended row has `ended_at` and a closer; `ended_at >= started_at`; a boarder close must be by the booking's own student and carries no reason. The partial unique index `pantry_bookings_one_active_uq` on `status` where `status = 'active'` allows **one active booking, hostel-wide**.
+22. **`pantry_settings`**: A single row (CHECK `id = 1`), seeded by the migration with booking enabled. The disabled-fields CHECK requires that an enabled row has no disabled fields and a disabled row has a non-blank reason, who disabled it (`smc` or `admin`) and when.
+23. **`pantry_availability_events`**: Append-only history of every Disable and Enable: `action` (CHECK `enabled` or `disabled`), the reason (required for `disabled`), the actor type (CHECK `smc` or `admin`) and id, and the time.
+
+Plus an additive change to **`notifications`** (ADR-v4-01): `request_id` becomes nullable, a nullable `pantry_booking_id` FK is added, a CHECK requires exactly one of the two, and pantry rows go to students only. The new kind `pantry_closed` tells a boarder that the SMC or an admin closed their booking, with the reason when one was given. The cleaning notification readers inner-join `cleaning_requests`, so they never list or count pantry rows.
+
 ---
 
 ## 🔒 Security Architecture & Hardening
@@ -812,7 +869,15 @@ Permissions-Policy: camera=(), microphone=(), geolocation=(), browsing-topics=()
 - **Zod on all mutations**: every cleaning server action parses its form input with Zod schemas before touching the database.
 - **No client-supplied identities**: room, student and cleaner ids are never taken from the client. They come from the session and the live roster; a request id is only a lookup key that the SQL re-checks.
 - **Audited decisions**: SMC Cleaned / Cancel cleaning, cleaner account changes and schedule changes all write `audit_log` rows, visible at `/admin/cleaning/audit`.
-- **Never cached**: the service worker ([`public/sw.js`](public/sw.js), cache `smc-complaint-v7`) never caches `/cleaner`, `/cleaning`, `/smc/cleaning` or `/admin/cleaning`, because they show phone numbers and approval IPs.
+- **Never cached**: the service worker ([`public/sw.js`](public/sw.js)) never caches `/cleaner`, `/cleaning`, `/smc/cleaning` or `/admin/cleaning`, because they show phone numbers and approval IPs.
+
+**Pantry Booking hardening (v4.0).**
+- **Active-account guards**: the SMC and admin pantry pages and writes use `getActiveSmcUser` ([`src/lib/smc-guard.ts`](src/lib/smc-guard.ts)) and `getActiveAdmin` ([`src/lib/admin-guard.ts`](src/lib/admin-guard.ts)), which re-read `is_active` from the database, so a deactivated account's valid cookie gets no pantry data. The staff close, disable and enable SQL re-checks `is_active` inside the same statement.
+- **Ids only from the session**: the student, SMC and admin ids come from the session, never from the client. A boarder can end only their own booking, and their history and notices are scoped to their own id.
+- **Occupant identity hidden**: other boarders see only that the pantry is occupied, with the start time and duration; never the name, room, roll number or phone (ADR-v4-02). Staff see the full booking.
+- **CSRF / origin gate**: the middleware matcher covers the boarder pantry page, `/smc/pantry` and `/admin/pantry` with all their sub-routes, so their mutations get the same cross-origin `403` check.
+- **Audited decisions**: Close booking, Disable booking and Enable booking each write an `audit_log` row in the same statement, visible at `/admin/pantry/audit`.
+- **Never cached**: the service worker (cache `smc-complaint-v8`) never caches the boarder pantry page, `/smc/pantry` or `/admin/pantry`, because they show who holds the pantry.
 
 ### 3. CSRF & Mutation Origin Verification
 All state-modifying requests (`POST`, `PUT`, `PATCH`, `DELETE`) are verified in `src/middleware.ts` by comparing incoming `Origin` and `Host` headers. External cross-origin requests are rejected with `403 Forbidden`.
@@ -860,6 +925,12 @@ Budgets enforced by [`tests/bundle-performance.test.ts`](tests/bundle-performanc
 - **Boarder, per route**: font + `globals.css` + `cleaning.css` + the route's own files stay under **51,200 bytes** for each `/cleaning` route. The notifications list lives on `/cleaning/notifications` so it does not count against `/cleaning`.
 - **Cleaner**: each `/cleaner` route stays under **64 KB**.
 - **Touch targets**: buttons, inputs, choice pills and the cleaner's nav, day tabs and slot rows are at least **48 px** tall, for use on a phone with one hand.
+
+### Pantry styles and budgets (v4.0)
+v4.0 adds no global styles either:
+- [`src/app/pantry/pantry.css`](src/app/pantry/pantry.css) (under 2,048 bytes) is route-scoped. Every selector starts with `.pa-`, and only the boarder pantry segment layout ([`src/app/pantry/layout.tsx`](src/app/pantry/layout.tsx)) imports it, never the root layout.
+- The SMC and admin pantry pages use the global classes only, with no stylesheet of their own.
+- Budgets enforced by [`tests/bundle-performance.test.ts`](tests/bundle-performance.test.ts): font + `globals.css` + `pantry.css` + the refresh component + the route's own files stay under **51,200 bytes** for the boarder pantry route, and font + `globals.css` + the refresh component + the page and the pantry components it reaches stay under **51,200 bytes** for every SMC and admin pantry route.
 
 ---
 
@@ -921,6 +992,27 @@ stateDiagram-v2
 - **Approval exactly once**: marking Done does not complete a cleaning. Either one occupant approves it, or the SMC marks it Cleaned or cancels it. The guarded `UPDATE` lets only the first of these win; a second attempt changes nothing. Approval leaves `done_at` untouched, so the 14 days count from the Done date.
 - **Concurrency**: the five races (two rooms on one slot, roommates booking at once, cancel vs activate, double approval, disable slot vs book) are proven on a local PostgreSQL 17 harness with real concurrent connections (see [Database Proof Harness](#database-proof-harness-not-part-of-npm-test)).
 
+### 5. Pantry Booking Rules (v4.0)
+The pure rules live in [`src/lib/pantry-rules.ts`](src/lib/pantry-rules.ts); the guarded SQL is built in [`src/lib/pantry-sql.ts`](src/lib/pantry-sql.ts).
+
+**Availability is derived from two facts**: whether booking is enabled (the `pantry_settings` row) and whether a booking is active.
+- An active booking exists: **Occupied**, whether or not booking is enabled. The owner still sees the confirmation card and End booking.
+- No active booking and booking disabled: **Temporarily unavailable**, with the reason.
+- No active booking and booking enabled: **Available**.
+
+**Booking.** Booking is possible 24/7, with no time slots, no future reservations and no auto-end: a booking stays active until the boarder ends it or the SMC or an admin closes it. Book is one guarded `INSERT` that checks, in the same statement, that the boarder's roster row is active, booking is enabled and no booking is active, and snapshots the name, roll number and block-room with a server timestamp.
+
+**Lifecycle.** `active` to `ended` is the only transition, and an ended booking is never reopened. It is closed in one of three ways: `closed_by_boarder` (the owner ends it), `closed_by_smc` or `closed_by_admin` (optional reason; audited; the boarder gets a `pantry_closed` notice). Disable booking never ends an active booking.
+
+**Concurrency.** Every state change is one guarded statement, and the five races are decided in the database:
+- **Two boarders book at once**: the partial unique index lets exactly one succeed; the loser's `23505` becomes "Someone just booked the pantry."
+- **Disable racing a book**: the booking `INSERT` locks the settings row `FOR SHARE`, so whichever commits first decides; if Disable wins, the book is refused with "Pantry booking was just disabled."
+- **Owner end racing a staff close**: both are `UPDATE … WHERE id = $1 AND status = 'active' RETURNING`; exactly one wins and the other gets "This booking has already ended."
+- **Book racing a close**: the guarded `INSERT` sees the committed state or loses on the index, so there are never two active bookings.
+- **Two Disables or two Enables**: each is a conditional `UPDATE` on the settings row guarded on its current value, with the history row in the same statement; the redundant one gets "Booking is already disabled" or "Booking is already enabled".
+
+All five are proven on a local PostgreSQL 17 harness with real concurrent connections (see [Database Proof Harness](#database-proof-harness-not-part-of-npm-test)).
+
 ---
 
 ## 📁 Repository Structure
@@ -928,12 +1020,13 @@ stateDiagram-v2
 ```
 manas-mess-complaints/
 ├── drizzle/
-│   └── 0004_cleaning_v3.sql        # v3.0 migration: the 6 Room Cleaning tables (additive)
+│   ├── 0004_cleaning_v3.sql        # v3.0 migration: the 6 Room Cleaning tables (additive)
+│   └── 0005_pantry_v4.sql          # v4.0 migration: the 3 pantry tables, notifications change, settings seed (additive)
 ├── public/
 │   ├── fonts/
 │   │   └── vt323.woff2             # Self-hosted subsetted font (17.52 KB)
 │   ├── manifest-cleaner.json       # v3.0 cleaner PWA manifest (scope /cleaner)
-│   └── sw.js                       # Service worker (cache v7; never caches cleaning pages)
+│   └── sw.js                       # Service worker (cache v8; never caches cleaning or pantry pages)
 ├── src/
 │   ├── actions/                    # Next.js Server Actions
 │   │   ├── admin-auth.ts           # Admin login, secondary admin creation
@@ -946,6 +1039,9 @@ manas-mess-complaints/
 │   │   ├── cleaning-schedule.ts    # v3.0 admin cleaning schedule
 │   │   ├── gala.ts                 # Gala dinner scheduler actions
 │   │   ├── moderation.ts           # Complaint soft-deletion & restoration
+│   │   ├── pantry-admin.ts         # v4.0 admin Close / Disable / Enable pantry booking
+│   │   ├── pantry-boarder.ts       # v4.0 boarder Book / End pantry booking
+│   │   ├── pantry-smc.ts           # v4.0 SMC Close / Disable / Enable pantry booking
 │   │   ├── roster.ts               # Roster parser & atomic delta engine
 │   │   ├── security.ts             # Lockout clearing actions
 │   │   ├── smc-auth.ts             # SMC login & logout actions
@@ -953,24 +1049,28 @@ manas-mess-complaints/
 │   │   └── submit-complaint.ts     # Anti-abuse validation & submission
 │   ├── app/                        # App Router Pages & Layouts
 │   │   ├── admin/                  # Admin console pages
-│   │   │   └── cleaning/           # v3.0 admin cleaning: accounts, schedule, bookings, approvals, slots, audit
+│   │   │   ├── cleaning/           # v3.0 admin cleaning: accounts, schedule, bookings, approvals, slots, audit
+│   │   │   └── pantry/             # v4.0 admin pantry: status, history, availability, audit
 │   │   ├── api/                    # Streaming export endpoints
 │   │   ├── cleaner/                # v3.0 cleaner PWA: login, To-Do, slots, notifications, cleaner.css
 │   │   ├── cleaning/               # v3.0 boarder Room Cleaning and notifications
 │   │   ├── done/                   # Boarder submission confirmation
 │   │   ├── login/                  # Boarder authentication page
+│   │   ├── pantry/                 # v4.0 boarder pantry booking, pantry.css
 │   │   ├── smc/                    # SMC review feed & archive pages
-│   │   │   └── cleaning/           # v3.0 SMC pending approvals
+│   │   │   ├── cleaning/           # v3.0 SMC pending approvals
+│   │   │   └── pantry/             # v4.0 SMC pantry status and history
 │   │   ├── cleaning.css            # v3.0 route-scoped cleaning styles
 │   │   ├── globals.css             # Sticker design tokens, base and components
 │   │   ├── layout.tsx              # Root HTML wrapper with Times New Roman typography
 │   │   └── page.tsx                # Boarder complaint submission form
 │   ├── components/
 │   │   ├── NotificationBell.tsx    # v3.0 bell with unread count
-│   │   └── cleaner/                # v3.0 cleaner live refresh
+│   │   ├── cleaner/                # v3.0 cleaner live refresh (also used by the pantry pages)
+│   │   └── pantry/                 # v4.0 staff pantry panel, dialog, history table, filters, pager, tabs
 │   ├── db/
 │   │   ├── index.ts                # Neon Serverless PostgreSQL connection
-│   │   ├── schema.ts               # 20 Drizzle relational tables
+│   │   ├── schema.ts               # 23 Drizzle relational tables
 │   │   └── seed.ts                 # Sample seed script for development
 │   ├── lib/                        # Core utilities & domain logic
 │   │   ├── admin-cleaning*.ts      # v3.0 admin filters, views and SQL
@@ -988,12 +1088,19 @@ manas-mess-complaints/
 │   │   ├── export.ts               # SheetJS & PDFKit document streaming
 │   │   ├── gala.ts                 # Gala date lookup helper
 │   │   ├── notifications-db.ts     # v3.0 notification lists and mark-read
+│   │   ├── pantry-boarder*.ts      # v4.0 boarder pantry view model and session-scoped reads
+│   │   ├── pantry-db.ts            # v4.0 pantry status read and runner bindings
+│   │   ├── pantry-history*.ts      # v4.0 history filters, view models and read SQL
+│   │   ├── pantry-rules.ts         # v4.0 pure pantry rules: availability, durations, error copy
+│   │   ├── pantry-runner.ts        # v4.0 runners: typed outcomes, refusals explained
+│   │   ├── pantry-sql.ts           # v4.0 guarded SQL builders: book, end, close, disable, enable
+│   │   ├── pantry-staff.ts         # v4.0 staff pantry view model, dialogs and reasons
 │   │   ├── qr.ts                   # Resolution-independent vector SVG QR
 │   │   ├── smc-cleaning*.ts        # v3.0 SMC queue and decisions
 │   │   └── smc-guard.ts            # v3.0 getActiveSmcUser
 │   └── middleware.ts               # Edge security headers & route guards
 ├── tests/                          # Automated test suites (run by `npm test`)
-│   └── db/                         # v3.0 local PostgreSQL proof harness (not in `npm test`)
+│   └── db/                         # v3.0 and v4.0 local PostgreSQL proof harnesses (not in `npm test`)
 ├── drizzle.config.ts               # Drizzle kit schema & migration config
 ├── next.config.ts                  # Next.js framework configuration
 ├── tsconfig.json                   # Strict TypeScript compiler options
@@ -1113,7 +1220,7 @@ npm run build
 | [`tests/security-hardening.test.ts`](tests/security-hardening.test.ts) | Security headers (HSTS, strict CSP), edge route defense, CSRF origin checks, and race conditions. |
 | [`tests/acceptance-criteria.test.ts`](tests/acceptance-criteria.test.ts) | End-to-end verification of all 12 SPEC Success Criteria. |
 | [`tests/bundle-performance.test.ts`](tests/bundle-performance.test.ts) | Font and critical-asset size budgets, design tokens declared, every radius a token. |
-| [`tests/env-validation.test.ts`](tests/env-validation.test.ts) | Production env validation, plus docs consistency: every env var in `src/` is in `.env.example` and every migration is named in `DEPLOYMENT.md`. |
+| [`tests/env-validation.test.ts`](tests/env-validation.test.ts) | Production env validation, plus docs consistency: every env var in `src/` is in `.env.example` and every migration is named in `DEPLOYMENT.md`; this README lists every v3.0 and v4.0 page route and every suite, names only the live service worker cache, and its table counts match the schema. |
 | [`tests/home-routing.test.ts`](tests/home-routing.test.ts) | Middleware guards for the home chooser `/`, `/feedback` and the student canteen routes, plus CSRF checks on them. |
 | [`tests/canteen-auth.test.ts`](tests/canteen-auth.test.ts) | Canteen staff session, middleware guards on staff routes and cross-role cookie isolation. |
 | [`tests/canteen-manage.test.ts`](tests/canteen-manage.test.ts) | Admin creation, reset and deactivation of canteen staff accounts. |
@@ -1155,6 +1262,20 @@ npm run build
 | [`tests/cleaning-validators-zod.test.ts`](tests/cleaning-validators-zod.test.ts) | Zod schemas for the cleaning inputs (slot, cleaner date, also close, phones) give the same results as the former hand-written parsers. |
 | [`tests/cleaning-transition-sweep.test.ts`](tests/cleaning-transition-sweep.test.ts) | Every transition builder's bound `status IN (…)` guard equals the 9 SPEC transitions, plus a sequential race-pair model. |
 | [`tests/acceptance-v3.test.ts`](tests/acceptance-v3.test.ts) | The 20 v3.0 Room Cleaning acceptance scenarios, V3-1 to V3-20, against real source, rules and built SQL. |
+| [`tests/pantry-rules.test.ts`](tests/pantry-rules.test.ts) | v4.0 pure pantry rules: availability, duration labels, booking reference, closure labels, reason parsing, error codes and refusal explainers. |
+| [`tests/pantry-schema.test.ts`](tests/pantry-schema.test.ts) | v4.0 migration `0005_pantry_v4` is additive only, seeds exactly the one settings row, and its CHECK lists match `pantry-rules.ts`. |
+| [`tests/pantry-sql.test.ts`](tests/pantry-sql.test.ts) | v4.0 pantry Book (settings row share lock), owner end and staff close SQL builders (active-account check, notification and audit row), and the lost-race conflict mapping. |
+| [`tests/pantry-runner.test.ts`](tests/pantry-runner.test.ts) | v4.0 pantry runners driven with a scripted executor: typed outcomes, lost race to `pantry_taken`, rethrow of other errors, and each 0-row refusal explained from fresh reads; source checks on the `pantry-db.ts` binding. |
+| [`tests/pantry-boarder.test.ts`](tests/pantry-boarder.test.ts) | v4.0 boarder pantry view model (own card, occupied without identity, unavailable, disabled note), tile tag, history rows, redirects and parsers; source checks on the session-scoped reads. |
+| [`tests/pantry-boarder-actions.test.ts`](tests/pantry-boarder-actions.test.ts) | v4.0 boarder pantry actions: session guard first, student id from the session only, one guarded runner call each, redirect outside try, revalidation of /pantry and home. |
+| [`tests/pantry-boarder-pages.test.ts`](tests/pantry-boarder-pages.test.ts) | v4.0 boarder /pantry segment: guard first, session-scoped reads, no-JS confirm dialogs, occupied view without identity, ended card, history, error state and DESIGN.md rules. |
+| [`tests/pantry-staff.test.ts`](tests/pantry-staff.test.ts) | v4.0 staff pantry view model (full active booking, who and when), dialog guards against stale state, whitelisted notices and hrefs, reason rules, and the Close / Disable / Enable flow driven through the real runners. |
+| [`tests/pantry-staff-actions.test.ts`](tests/pantry-staff-actions.test.ts) | v4.0 SMC and Admin pantry actions: active-account guard first (getActiveSmcUser, getActiveAdmin), actor from the session only, one guarded statement each, revalidation of the staff pages, /pantry and home, redirect outside try. |
+| [`tests/pantry-staff-pages.test.ts`](tests/pantry-staff-pages.test.ts) | v4.0 SMC and Admin pantry pages: guard then active-account check, inactive accounts see no data, one status read with an error state, dialogs only for the current state, role-isolated actions, full booking details for staff, DESIGN.md rules. |
+| [`tests/pantry-history.test.ts`](tests/pantry-history.test.ts) | v4.0 pantry history filters (date range, name or roll, block or room, status, closed by), hrefs, pager, history, availability and audit view models, and the history, audit and boarder notice read conditions. |
+| [`tests/pantry-history-pages.test.ts`](tests/pantry-history-pages.test.ts) | v4.0 SMC and Admin pantry history pages: guard then active-account check, filters only through the parser, one read with an error state, role isolation, empty and past-the-end states, pager and DESIGN.md rules; admin availability and audit pages and section tabs. |
+| [`tests/pantry-authz.test.ts`](tests/pantry-authz.test.ts) | v4.0 pantry authorisation sweep: the active-account guards driven with a stubbed database (an inactive or missing row gives no access), plus the IDOR and deactivated-account sweeps. |
+| [`tests/acceptance-v4.test.ts`](tests/acceptance-v4.test.ts) | The 20 v4.0 Pantry Booking acceptance criteria, V4-1 to V4-20, against real source, rules, runners and built SQL. |
 
 ### Database Proof Harness (not part of npm test)
 [`tests/db/cleaning-booking.pgcheck.ts`](tests/db/cleaning-booking.pgcheck.ts) runs the real Room Cleaning SQL builders against a real PostgreSQL 17 database. It proves what the `npm test` suites can only check on the SQL text:
@@ -1169,7 +1290,21 @@ PGCHECK_PORT=55434 PGCHECK_DB=v3p2 npx tsx tests/db/cleaning-booking.pgcheck.ts
 
 > ⚠ **The harness TRUNCATEs tables** (the cleaning tables, students, admins, SMC users, settings and the audit log). Use it only on a **throwaway local PostgreSQL 17 cluster**, never on a database named by `DATABASE_URL`. The script deletes `DATABASE_URL` from its environment and only connects to `127.0.0.1`.
 
-The races are proven on local PostgreSQL only. The production neon-http path for a lost booking race (`23505` through `db.batch`) is a documented residual risk; see [DEPLOYMENT.md §7](DEPLOYMENT.md#7-upgrading-an-existing-v20-deployment-to-v30-room-cleaning).
+The cleaning harness also passes on a database with migrations `0000` to `0005` applied, so the v4.0 change to `notifications` does not break v3.0.
+
+[`tests/db/pantry.pgcheck.ts`](tests/db/pantry.pgcheck.ts) does the same for v4.0 Pantry Booking. It runs the real builders from `pantry-sql.ts` and `pantry-history-sql.ts` and proves:
+- **Races**: the five from [Pantry Booking Rules](#5-pantry-booking-rules-v40) (two boarders booking at once, Disable vs Book in both orders, owner End vs staff Close in both orders, Book vs Close, two Disables and two Enables), on two real concurrent connections with a forced interleaving.
+- **Constraints and lifecycle**: the CHECKs, `pantry_bookings_one_active_uq`, book, owner end and staff close, Disable and Enable, the derived availability, and that every refusal gives the right error code and message.
+- **The read conditions**: h. the staff history filters, n. the boarder notice join (the IDOR boundary) and u. the pantry audit action filter, each with a control showing the guarded part matters.
+
+Run it against a throwaway local cluster with migrations `0000` to `0005` applied:
+```bash
+PGCHECK_PORT=55451 PGCHECK_DB=v4p npx tsx tests/db/pantry.pgcheck.ts
+```
+
+> ⚠ **The pantry harness TRUNCATEs tables** too (the pantry, cleaning, notification, student, SMC, admin and audit tables) and rewrites the `pantry_settings` row. The same rule applies: a **throwaway local PostgreSQL 17 cluster** only, never a database named by `DATABASE_URL`.
+
+The races are proven on local PostgreSQL only. The production neon-http path for a lost booking race (`23505` on the cleaning partial indexes through `db.batch`, or on `pantry_bookings_one_active_uq`) and the pantry partial unique index itself are not verified live on Neon. This is a documented residual risk: if the mapping fails, the user sees a generic failure, and the database index still prevents a double booking. See [DEPLOYMENT.md §7](DEPLOYMENT.md#7-upgrading-an-existing-v20-deployment-to-v30-room-cleaning) and [DEPLOYMENT.md §8](DEPLOYMENT.md#8-upgrading-an-existing-v30-deployment-to-v40-pantry-booking).
 
 ---
 
@@ -1180,7 +1315,7 @@ Deploying to production requires zero paid services:
 ### Step 1: Create Neon Database
 1. Create a free project at [neon.tech](https://neon.tech).
 2. Copy the **Pooled connection string** (ends with `-pooler...` and `?sslmode=require`).
-3. Run `npm run db:migrate` locally with this string to create all 20 tables. **Never run `npm run db:seed` against production.**
+3. Run `npm run db:migrate` locally with this string to create all 23 tables. **Never run `npm run db:seed` against production.**
 
 ### Step 2: Deploy to Vercel
 1. Import the repository into [Vercel](https://vercel.com).
@@ -1202,9 +1337,13 @@ Deploying to production requires zero paid services:
 5. Print out the dining table QR standees at `/admin/qr` and place them on mess tables.
 6. Create canteen staff accounts, add the menu and toggle the canteen Open at `/admin/canteen` (it stays Closed until toggled).
 7. Create cleaner accounts at `/admin/cleaning` (the default schedule applies until you change it at `/admin/cleaning/schedule`).
+8. Pantry booking starts enabled; manage it at `/smc/pantry` or `/admin/pantry`.
 
 ### Upgrading to v3.0 (Room Cleaning)
 For an existing v2.0 deployment, run migration `0004_cleaning_v3` with `npm run db:migrate` against production **before** deploying the v3.0 code; otherwise the cleaning pages fail with Postgres error 42P01 until it runs. v3.0 adds no environment variables. The full upgrade, onboarding, cleaner PWA install, service worker and rollback steps are in [DEPLOYMENT.md §7](DEPLOYMENT.md#7-upgrading-an-existing-v20-deployment-to-v30-room-cleaning).
+
+### Upgrading to v4.0 (Pantry Booking)
+For an existing v3.0 deployment, run migration `0005_pantry_v4` with `npm run db:migrate` against production **before** deploying the v4.0 code; otherwise the pantry pages fail with Postgres error 42P01 until it runs. As of 2026-12-22 it is already applied to the production database, so running it there is a safe no-op that confirms it. v4.0 adds no environment variables. The full upgrade, smoke test, operating, service worker and rollback steps are in [DEPLOYMENT.md §8](DEPLOYMENT.md#8-upgrading-an-existing-v30-deployment-to-v40-pantry-booking).
 
 For full disaster recovery, rolling update, and operational procedures, see [DEPLOYMENT.md](DEPLOYMENT.md).
 

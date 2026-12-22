@@ -40,6 +40,10 @@ Spacing `--space-2xs` to `--space-2xl` (4px scale), type `--text-xs` to `--text-
 - Dialog: `.scrim > .dialog.card`.
 - Food: `.cats` (sticky category chips), `.menu-sec`, `.dish` (+ `.is-out`), `.portions`, `.portion`, `.qty` (− input +), `.cart-bar` (`.count`, `.figure`, button), `.track` (`<ol>` order tracker, `li.is-done` / `.is-now` / `.is-stop`).
 - Utilities: `.muted`, `.small`, `.strong`, `.right`, `.nowrap`, `.num`, `.visually-hidden`.
+- Room cleaning (`src/app/cleaning.css`, `.cl-` only): `.card.fill-lime.cl-ticket.stack` (the room ticket, tilted a degree) with `.figure.cl-room` (the room key); the current booking is a `.card.stack` with `.figure.cl-when` (the slot) over a three-step `.track` (Booked, Cleaning, Approve); `.cl-pick` on a slot fieldset makes the slot board (a chip grid, the chosen slot a tilted pink sticker).
+- Cleaner (`src/app/cleaner/cleaner.css`): `.cl-days` (sticky day strip), `details.cl-item[data-s=<status>]` (die-cut checklist row: room in display type, `.cl-time` under it, a status disc: ring booked, pink active, lime tick done, faint ring ended), actions in `.cl-body` at 56px.
+- Pantry (`src/app/pantry/pantry.css`, `.pa-` only): `.card.pa-live.fill-pink` (the live ticket, tilted, focus ring in ink) with `.figure.pa-ref` above a dashed tear line; Available is `.card.fill-lime`; `.card.pa-ended` is the dashed stub with the ref struck through. Staff screens show the ref as `.mono.big`.
+- Route budgets (`tests/bundle-performance.test.ts`): `/cleaning` and `/pantry` sit within about 10 bytes of their 50 KB limit (font + globals.css + route CSS + route files). Any more boarder styling there must free bytes first; reuse `.figure`, `.track`, `.fill-*` before writing a rule.
 
 ## Controls
 - Primary: pink fill, white 4px ring, hard 4px 5px ink shadow, pill, 48px; presses onto its shadow.

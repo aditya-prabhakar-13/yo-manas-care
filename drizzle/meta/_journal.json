@@ -36,6 +36,13 @@
       "when": 1797707404175,
       "tag": "0004_cleaning_v3",
       "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "7",
+      "when": 1797852371420,
+      "tag": "0005_pantry_v4",
+      "breakpoints": true
     }
   ]
 }

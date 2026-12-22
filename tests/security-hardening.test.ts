@@ -552,6 +552,118 @@ async function runTests() {
     "converter can fail: a matcher list without /smc/:path* does NOT match /smc/cleaning"
   );
 
+  console.log("\n── 9. v4.0 staff pantry routes: CSRF and role isolation ───────");
+  // Plan 3.2: /smc/pantry joins SMC_PROTECTED; /admin/pantry is behind the
+  // /admin/* gate. Pantry pages are server-action targets (close, disable, enable).
+  const ROUTES9: Route5[] = [
+    { path: "/smc/pantry", cookie: SMC_COOKIE8, foreign: smcForeign8, login: SMC_LOGIN8 },
+    { path: "/admin/pantry", cookie: ADMIN_COOKIE5, foreign: adminForeign6, login: "/admin/login" },
+  ];
+
+  assert(ROUTES9.length === 2, "Section 9 covers 2 v4.0 staff pantry routes");
+
+  for (const route of ROUTES9) await csrfMatrix(route, "valid cookie");
+
+  const get9 = (path: string, cookie?: string) =>
+    middleware(new NextRequest(`${ORIGIN5}${path}`, cookie ? { headers: { cookie } } : {}));
+  const loginOf9 = (res: Response) =>
+    res.status === 307 ? new URL(res.headers.get("location") ?? "", ORIGIN5).pathname : `(status ${res.status})`;
+
+  // A boarder with ONLY a valid boarder cookie (no staff cookie) is bounced.
+  for (const route of ROUTES9) {
+    const resGet = await get9(route.path, BOARDER_COOKIE5);
+    assert(
+      resGet.status === 307 && loginOf9(resGet) === route.login,
+      `${route.path} GET + boarder cookie only → 307 to ${route.login} (got ${resGet.status} ${loginOf9(resGet)})`
+    );
+    const resPost = await post5(route.path, { origin: ORIGIN5, cookie: BOARDER_COOKIE5 });
+    assert(
+      resPost.status === 307 && loginOf9(resPost) === route.login,
+      `${route.path} same-origin POST + boarder cookie only → 307 to ${route.login} (got ${resPost.status} ${loginOf9(resPost)})`
+    );
+  }
+
+  // No cookie at all, including the no-JS confirm link.
+  for (const [path, login] of [
+    ["/smc/pantry", SMC_LOGIN8],
+    ["/smc/pantry?confirm=close&booking=P-1", SMC_LOGIN8],
+    ["/admin/pantry", "/admin/login"],
+  ] as const) {
+    const res = await get9(path);
+    assert(
+      res.status === 307 && loginOf9(res) === login,
+      `${path} GET with no cookie → 307 to ${login} (got ${res.status} ${loginOf9(res)})`
+    );
+  }
+
+  assert(matchedBy(matcherList, "/smc/pantry"), "matcher covers /smc/pantry");
+  assert(matchedBy(matcherList, "/admin/pantry"), "matcher covers /admin/pantry");
+
+  console.log("\n── 10. v4.0 pantry history, availability and audit routes ─────");
+  // Plan 4.6: no middleware change. SMC_PROTECTED matches by
+  // startsWith("/smc/pantry") and /admin/* is gated, so these proofs pin the
+  // path rules for the Phase 4 staff routes (availability and audit pages
+  // land in Plan 4.7; the gate is path-based, so it is provable now).
+  const ROUTES10: Route5[] = [
+    { path: "/smc/pantry/history", cookie: SMC_COOKIE8, foreign: smcForeign8, login: SMC_LOGIN8 },
+    ...["/admin/pantry/history", "/admin/pantry/availability", "/admin/pantry/audit"].map((path) => ({
+      path,
+      cookie: ADMIN_COOKIE5,
+      foreign: adminForeign6,
+      login: "/admin/login",
+    })),
+  ];
+
+  assert(ROUTES10.length === 4, "Section 10 covers 4 v4.0 pantry history, availability and audit routes");
+
+  for (const route of ROUTES10) await csrfMatrix(route, "valid cookie");
+
+  // A boarder with ONLY a valid boarder cookie is bounced to the route's login.
+  for (const route of ROUTES10) {
+    const res = await get9(route.path, BOARDER_COOKIE5);
+    assert(
+      res.status === 307 && loginOf9(res) === route.login,
+      `${route.path} GET + boarder cookie only → 307 to ${route.login} (got ${res.status} ${loginOf9(res)})`
+    );
+  }
+
+  // The other staff role: an SMC cookie on the admin routes, an admin cookie on the SMC route.
+  for (const route of ROUTES10.filter((r) => r.login === "/admin/login")) {
+    const res = await get9(route.path, SMC_COOKIE8);
+    assert(
+      res.status === 307 && loginOf9(res) === "/admin/login",
+      `${route.path} GET + SMC cookie only → 307 to /admin/login (got ${res.status} ${loginOf9(res)})`
+    );
+  }
+  const resAdminOnSmc10 = await get9("/smc/pantry/history", ADMIN_COOKIE5);
+  assert(
+    resAdminOnSmc10.status === 307 && loginOf9(resAdminOnSmc10) === SMC_LOGIN8,
+    `/smc/pantry/history GET + admin cookie only → 307 to ${SMC_LOGIN8} (got ${resAdminOnSmc10.status} ${loginOf9(resAdminOnSmc10)})`
+  );
+
+  // No cookie at all, with filter and page query strings.
+  for (const [path, login] of [
+    ["/smc/pantry/history?who=asha&page=2", SMC_LOGIN8],
+    ["/admin/pantry/history?closedBy=smc", "/admin/login"],
+    ["/admin/pantry/audit?action=pantry_booking_closed", "/admin/login"],
+    ["/admin/pantry/availability?page=2", "/admin/login"],
+  ] as const) {
+    const res = await get9(path);
+    assert(
+      res.status === 307 && loginOf9(res) === login,
+      `${path} GET with no cookie → 307 to ${login} (got ${res.status} ${loginOf9(res)})`
+    );
+  }
+
+  for (const route of ROUTES10) {
+    assert(matchedBy(matcherList, route.path), `matcher covers ${route.path}`);
+  }
+  const withoutSmcStar10 = matcherList.filter((p) => p !== "/smc/:path*");
+  assert(
+    withoutSmcStar10.length === matcherList.length - 1 && !matchedBy(withoutSmcStar10, "/smc/pantry/history"),
+    "negative: a matcher list without /smc/:path* does NOT match /smc/pantry/history"
+  );
+
   console.log("\n═══════════════════════════════════════════════════════");
   console.log(`Results: ${passed} passed, ${failed} failed`);
   if (failed > 0) {

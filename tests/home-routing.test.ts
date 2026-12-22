@@ -160,6 +160,48 @@ async function runTests() {
     assert(config.matcher.includes(m), `config.matcher includes "${m}"`);
   }
 
+  console.log("\n── 7. /pantry boarder protection ──────────────────────────────");
+  for (const path of ["/pantry", "/pantry/anything"]) {
+    const res = await middleware(get(path));
+    assert(redirectsToLogin(res), `GET ${path} without session redirects to /login (status ${res.status})`);
+  }
+  for (const path of ["/pantry", "/pantry?confirm=book"]) {
+    const res = await middleware(get(path, boarderCookie));
+    assert(
+      res.status === 200 && res.headers.get("location") === null,
+      `GET ${path} with boarder token passes with no location header (status ${res.status})`
+    );
+  }
+  const pantrySmc = await middleware(get("/pantry", `${COOKIE_SMC}=${smcToken}`));
+  assert(redirectsToLogin(pantrySmc), "GET /pantry with only SMC token redirects to /login");
+  const pantryLookalike = await middleware(get("/pantryx"));
+  assert(
+    pantryLookalike.status === 200 && !redirectsToLogin(pantryLookalike),
+    `GET /pantryx without session is NOT redirected (segment bound, status ${pantryLookalike.status})`
+  );
+  const crossPantry = await middleware(
+    new NextRequest(`${BASE}/pantry`, {
+      method: "POST",
+      headers: { origin: "https://evil.example", cookie: boarderCookie },
+    })
+  );
+  assert(crossPantry.status === 403, "Cross-origin POST /pantry rejected with 403");
+  const samePantry = await middleware(
+    new NextRequest(`${BASE}/pantry`, {
+      method: "POST",
+      headers: { origin: BASE, cookie: boarderCookie },
+    })
+  );
+  assert(samePantry.status !== 403, `Same-origin POST /pantry with boarder session is not 403 (status ${samePantry.status})`);
+  for (const m of ["/pantry", "/pantry/:path*"]) {
+    assert(config.matcher.includes(m), `config.matcher includes "${m}"`);
+  }
+  const matcherWithoutPantry = config.matcher.filter((m) => m !== "/pantry");
+  assert(
+    matcherWithoutPantry.length === config.matcher.length - 1 && !matcherWithoutPantry.includes("/pantry"),
+    'negative: a matcher list with "/pantry" removed does not include it (the include check can fail)'
+  );
+
   console.log("\n═══════════════════════════════════════════════════════");
   console.log(`Results: ${passed} passed, ${failed} failed`);
   if (failed > 0) {

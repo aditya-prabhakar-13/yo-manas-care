@@ -71,17 +71,20 @@ const ROLE_BY_FILE: Record<string, Role> = {
   "complaints.ts": "boarder",
   "canteen-orders.ts": "boarder",
   "cleaning-boarder.ts": "boarder",
+  "pantry-boarder.ts": "boarder",
+  "pantry-admin.ts": "admin",
   "canteen-auth.ts": "canteen",
   "canteen-desk.ts": "canteen",
   "canteen-menu.ts": "canteen",
   "smc-auth.ts": "smc",
   "smc-cleaning.ts": "smc",
+  "pantry-smc.ts": "smc",
   "cleaner-auth.ts": "cleaner",
   "cleaner-todo.ts": "cleaner",
 };
 
 const GUARDS_BY_ROLE: Record<Role, string[]> = {
-  admin: ["getAdminSession", "getVerifiedAdminSession"],
+  admin: ["getAdminSession", "getVerifiedAdminSession", "getActiveAdmin"],
   boarder: ["getBoarderSession", "getVerifiedBoarderSession"],
   canteen: [
     "getCanteenSession",
@@ -104,6 +107,9 @@ const REQUIRED_GUARD_BY_FILE: Record<string, string[]> = {
   "cleaner-todo.ts": ["getActiveCleaner"],
   "smc-cleaning.ts": ["getActiveSmcUser"],
   "cleaning-boarder.ts": ["getVerifiedBoarderSession"],
+  "pantry-boarder.ts": ["getVerifiedBoarderSession"],
+  "pantry-smc.ts": ["getActiveSmcUser"],
+  "pantry-admin.ts": ["getActiveAdmin"],
   "cleaning-schedule.ts": ["getVerifiedAdminSession"],
 };
 
@@ -338,7 +344,7 @@ function runTests() {
 
   // ── 2. Classification ─────────────────────────────────────────────────────
   console.log("\n2. Every action file is classified");
-  assert(actionFiles.length === 21, `21 action files present (found ${actionFiles.length})`);
+  assert(actionFiles.length === 24, `24 action files present (found ${actionFiles.length})`);
   const unclassified = actionFiles.filter((f) => !(f in ROLE_BY_FILE));
   assert(unclassified.length === 0, `every action file is in ROLE_BY_FILE${unclassified.length ? ` (missing: ${unclassified.join(", ")})` : ""}`);
   const stale = Object.keys(ROLE_BY_FILE).filter((f) => !actionSrc.has(f));
@@ -477,6 +483,23 @@ export async function markCleanedAction(formData: FormData): Promise<void> {
     auditActionFile("src/actions/cleaner-todo.ts", "cleaner", cleanerActiveOk).length === 0 &&
       auditActionFile("sample/other-cleaner.ts", "cleaner", cleanerRoleOnly).length === 0,
     "(e/f sanity) getActiveCleaner passes in cleaner-todo.ts; getCleanerSession still passes in a non-overridden cleaner file"
+  );
+
+  // Plan 3.3 (v4.0): pantry-admin.ts writes must use the isActive-checking getActiveAdmin.
+  const adminPantryVerifiedOnly = `"use server";
+export async function closePantryBookingByAdminAction(formData: FormData): Promise<void> {
+  const admin = await getVerifiedAdminSession();
+  if (!admin) redirect(PANTRY_STAFF_PATHS.admin);
+}
+`;
+  const k = auditActionFile("src/actions/pantry-admin.ts", "admin", adminPantryVerifiedOnly);
+  assert(
+    k.length === 1 && k[0].includes("first await is not"),
+    `(k) getVerifiedAdminSession() in pantry-admin.ts is flagged (getActiveAdmin required) (${k.join("; ")})`
+  );
+  assert(
+    auditActionFile("src/actions/pantry-admin.ts", "admin", adminPantryVerifiedOnly.replace("getVerifiedAdminSession", "getActiveAdmin")).length === 0,
+    "(k sanity) getActiveAdmin passes in pantry-admin.ts"
   );
 
   const adminParamsFirst = `export default async function AdminCleaningAuditPage({ searchParams }: Props) {

@@ -143,15 +143,12 @@ export default async function CleaningPage({
         </div>
       )}
 
-      <section className="card" aria-labelledby="room-title">
+      <section className="card fill-lime cl-ticket stack" aria-labelledby="room-title">
         <div className="card-head">
           <h2 id="room-title">Your room</h2>
         </div>
+        <p className="figure cl-room">{student.roomKey}</p>
         <dl className="kv">
-          <div>
-            <dt>Room</dt>
-            <dd>{student.roomKey}</dd>
-          </div>
           <div>
             <dt>Occupants</dt>
             <dd>{occupants.map((o) => (o.id === student.id ? `${o.name} (you)` : o.name)).join(", ")}</dd>

@@ -21,19 +21,24 @@ export function RoomStatus({
   confirmCancel: boolean;
 }) {
   const status = displayStatus(r.status as CleaningStatus, r.slotStart, now);
+  const step = r.status === "pending_approval" ? 2 : r.status === "active" ? 1 : 0;
   return (
-    <section className="card" aria-labelledby="cur-title">
+    <section className="card stack" aria-labelledby="cur-title">
       <div className="card-head">
         <h2 id="cur-title">Current booking</h2>
         <span className={TAG[status] ?? "tag"}>{status}</span>
       </div>
+      <p className="figure cl-when">
+        {formatIstDayLabel(istDateOf(r.slotStart), istDateOf(now))}, {formatSlotRange(r.slotStart)}
+      </p>
+      <ol className="track" aria-label="Progress">
+        {["Booked", "Cleaning", "Approve"].map((s, i) => (
+          <li key={s} className={i < step ? "is-done" : i === step ? "is-now" : undefined}>
+            {s}
+          </li>
+        ))}
+      </ol>
       <dl className="kv">
-        <div>
-          <dt>Slot</dt>
-          <dd>
-            {formatIstDayLabel(istDateOf(r.slotStart), istDateOf(now))}, {formatSlotRange(r.slotStart)}
-          </dd>
-        </div>
         <div>
           <dt>Booked by</dt>
           <dd>{r.bookerName}</dd>

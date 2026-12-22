@@ -408,9 +408,114 @@ export const cleaningRequestEvents = pgTable(
 );
 
 // ─────────────────────────────────────────────────────────────────────────────
+// PANTRY BOOKINGS (v4.0)
+// One row per pantry booking; never deleted.
+// Source of truth for the status, closer and actor lists: src/lib/pantry-rules.ts
+// (PANTRY_STATUSES, PANTRY_CLOSERS, PANTRY_STAFF_ACTORS,
+// PANTRY_AVAILABILITY_ACTIONS). The SQL literals below are kept in lock-step by
+// tests/pantry-schema.test.ts.
+// The only transition:
+//   active → ended   (closed_by_boarder | closed_by_smc | closed_by_admin)
+// A booking is never reopened and never auto-ended. The partial unique index
+// pantry_bookings_one_active_uq allows at most one active booking hostel-wide.
+// ─────────────────────────────────────────────────────────────────────────────
+export const pantryBookings = pgTable(
+  "pantry_bookings",
+  {
+    id: serial("id").primaryKey(),
+    studentId: integer("student_id").notNull().references(() => students.id),
+    nameSnapshot: varchar("name_snapshot", { length: 255 }).notNull(),
+    rollNumberSnapshot: varchar("roll_number_snapshot", { length: 50 }).notNull(),
+    blockRoomSnapshot: varchar("block_room_snapshot", { length: 30 }).notNull(),
+    status: varchar("status", { length: 10 }).notNull().default("active"), // active | ended
+    startedAt: timestamp("started_at").notNull(),
+    endedAt: timestamp("ended_at"),
+    closedByType: varchar("closed_by_type", { length: 10 }), // boarder | smc | admin
+    closedById: integer("closed_by_id"), // students.id | smc_users.id | admins.id (polymorphic, no FK)
+    closeReason: varchar("close_reason", { length: 200 }),
+    createdAt: timestamp("created_at").notNull().defaultNow(),
+    updatedAt: timestamp("updated_at").notNull().defaultNow(),
+  },
+  (t) => [
+    uniqueIndex("pantry_bookings_one_active_uq").on(t.status).where(sql`${t.status} = 'active'`),
+    index("pantry_bookings_student_idx").on(t.studentId, t.startedAt),
+    index("pantry_bookings_started_idx").on(t.startedAt),
+    check("pantry_bookings_status_valid", sql`${t.status} IN ('active', 'ended')`),
+    check(
+      "pantry_bookings_closed_by_valid",
+      sql`${t.closedByType} IS NULL OR ${t.closedByType} IN ('boarder', 'smc', 'admin')`
+    ),
+    check(
+      "pantry_bookings_lifecycle",
+      sql`(${t.status} = 'active' AND ${t.endedAt} IS NULL AND ${t.closedByType} IS NULL AND ${t.closedById} IS NULL AND ${t.closeReason} IS NULL) OR (${t.status} = 'ended' AND ${t.endedAt} IS NOT NULL AND ${t.closedByType} IS NOT NULL AND ${t.closedById} IS NOT NULL)`
+    ),
+    check("pantry_bookings_end_after_start", sql`${t.endedAt} IS NULL OR ${t.endedAt} >= ${t.startedAt}`),
+    check(
+      "pantry_bookings_boarder_close",
+      sql`${t.closedByType} IS DISTINCT FROM 'boarder' OR (${t.closedById} = ${t.studentId} AND ${t.closeReason} IS NULL)`
+    ),
+  ]
+);
+
+// ─────────────────────────────────────────────────────────────────────────────
+// PANTRY SETTINGS (v4.0)
+// Single-row table (row id 1), seeded as enabled by migration 0005. Disable sets
+// the disabled_* fields; Enable clears them (NULL) and records the enabler in
+// updated_at / updated_by. The history lives in pantry_availability_events.
+// ─────────────────────────────────────────────────────────────────────────────
+export const pantrySettings = pgTable(
+  "pantry_settings",
+  {
+    id: integer("id").primaryKey().default(1),
+    bookingEnabled: boolean("booking_enabled").notNull().default(true),
+    disabledReason: varchar("disabled_reason", { length: 200 }),
+    disabledByType: varchar("disabled_by_type", { length: 10 }), // smc | admin
+    disabledById: integer("disabled_by_id"), // smc_users.id | admins.id (polymorphic, no FK)
+    disabledAt: timestamp("disabled_at"),
+    updatedAt: timestamp("updated_at").notNull().defaultNow(),
+    updatedBy: varchar("updated_by", { length: 100 }), // "smc:<roll>" or the admin username, like audit_log.actor_id; on Enable it records the enabler
+  },
+  (t) => [
+    check("pantry_settings_singleton", sql`${t.id} = 1`),
+    check(
+      "pantry_settings_disabled_fields",
+      sql`(${t.bookingEnabled} AND ${t.disabledReason} IS NULL AND ${t.disabledByType} IS NULL AND ${t.disabledById} IS NULL AND ${t.disabledAt} IS NULL) OR (NOT ${t.bookingEnabled} AND ${t.disabledReason} IS NOT NULL AND btrim(${t.disabledReason}) <> '' AND ${t.disabledByType} IN ('smc', 'admin') AND ${t.disabledById} IS NOT NULL AND ${t.disabledAt} IS NOT NULL)`
+    ),
+  ]
+);
+
+// ─────────────────────────────────────────────────────────────────────────────
+// PANTRY AVAILABILITY EVENTS (v4.0)
+// Append-only history of Enable / Disable (who, when, why).
+// ─────────────────────────────────────────────────────────────────────────────
+export const pantryAvailabilityEvents = pgTable(
+  "pantry_availability_events",
+  {
+    id: serial("id").primaryKey(),
+    action: varchar("action", { length: 10 }).notNull(), // enabled | disabled
+    reason: varchar("reason", { length: 200 }),
+    actorType: varchar("actor_type", { length: 10 }).notNull(), // smc | admin
+    actorId: integer("actor_id").notNull(), // smc_users.id | admins.id (polymorphic, no FK)
+    createdAt: timestamp("created_at").notNull().defaultNow(),
+  },
+  (t) => [
+    index("pantry_availability_events_created_idx").on(t.createdAt),
+    check("pantry_availability_events_action", sql`${t.action} IN ('enabled', 'disabled')`),
+    check("pantry_availability_events_actor", sql`${t.actorType} IN ('smc', 'admin')`),
+    check(
+      "pantry_availability_events_reason",
+      sql`${t.action} <> 'disabled' OR (${t.reason} IS NOT NULL AND btrim(${t.reason}) <> '')`
+    ),
+  ]
+);
+
+// ─────────────────────────────────────────────────────────────────────────────
 // NOTIFICATIONS
 // Per-recipient in-app notifications (boarders and cleaners), read/unread.
 // Copy is rendered from `kind` at read time.
+// Exactly one subject per row (ADR-v4-01): cleaning rows carry request_id,
+// pantry rows carry pantry_booking_id (boarders only). The cleaning readers
+// inner-join cleaning_requests, so they never see pantry rows.
 // ─────────────────────────────────────────────────────────────────────────────
 export const notifications = pgTable(
   "notifications",
@@ -419,8 +524,9 @@ export const notifications = pgTable(
     recipientType: varchar("recipient_type", { length: 10 }).notNull(), // student | cleaner
     studentId: integer("student_id").references(() => students.id),
     cleanerId: integer("cleaner_id").references(() => cleanerUsers.id),
-    requestId: integer("request_id").notNull().references(() => cleaningRequests.id),
-    kind: varchar("kind", { length: 40 }).notNull(), // booking_created | denied | roommate_cancelled | marked_done | completed | expired | smc_cancelled | boarder_cancelled | approved
+    requestId: integer("request_id").references(() => cleaningRequests.id), // cleaning subject
+    pantryBookingId: integer("pantry_booking_id").references(() => pantryBookings.id), // pantry subject
+    kind: varchar("kind", { length: 40 }).notNull(), // booking_created | denied | roommate_cancelled | marked_done | completed | expired | smc_cancelled | boarder_cancelled | approved | pantry_closed
     detail: varchar("detail", { length: 200 }), // e.g. denial reason
     readAt: timestamp("read_at"),
     createdAt: timestamp("created_at").notNull().defaultNow(),
@@ -430,6 +536,8 @@ export const notifications = pgTable(
       "notifications_recipient",
       sql`(${t.recipientType} = 'student' AND ${t.studentId} IS NOT NULL AND ${t.cleanerId} IS NULL) OR (${t.recipientType} = 'cleaner' AND ${t.cleanerId} IS NOT NULL AND ${t.studentId} IS NULL)`
     ),
+    check("notifications_subject", sql`num_nonnulls(${t.requestId}, ${t.pantryBookingId}) = 1`),
+    check("notifications_pantry_recipient", sql`${t.pantryBookingId} IS NULL OR ${t.recipientType} = 'student'`),
     index("notifications_student_idx").on(t.studentId, t.createdAt),
     index("notifications_cleaner_idx").on(t.cleanerId, t.createdAt),
     index("notifications_student_unread_idx").on(t.studentId).where(sql`${t.readAt} IS NULL`),
@@ -466,3 +574,7 @@ export type CleaningRequest = typeof cleaningRequests.$inferSelect;
 export type NewCleaningRequest = typeof cleaningRequests.$inferInsert;
 export type CleaningRequestEvent = typeof cleaningRequestEvents.$inferSelect;
 export type NotificationRow = typeof notifications.$inferSelect;
+export type PantryBooking = typeof pantryBookings.$inferSelect;
+export type NewPantryBooking = typeof pantryBookings.$inferInsert;
+export type PantrySettingsRow = typeof pantrySettings.$inferSelect;
+export type PantryAvailabilityEvent = typeof pantryAvailabilityEvents.$inferSelect;

@@ -686,7 +686,8 @@ async function runTests() {
   const sw = read("public/sw.js");
   const noCache = [...(sw.match(/const NO_CACHE_PREFIXES = \[([^\]]*)\]/)?.[1] ?? "").matchAll(/"([^"]*)"/g)].map((m) => m[1]);
   assert(noCache.includes("/cleaner"), `sw.js NO_CACHE_PREFIXES includes "/cleaner" (got ${noCache.join(", ")})`);
-  assert(/const CACHE_NAME = "smc-complaint-v7";/.test(sw), 'sw.js CACHE_NAME is "smc-complaint-v7"');
+  const cacheVersion = Number(sw.match(/const CACHE_NAME = "smc-complaint-v(\d+)";/)?.[1] ?? NaN);
+  assert(cacheVersion >= 7, 'sw.js CACHE_NAME is smc-complaint-v7 or later (v4.0 bumps it)');
   assert(read("src/app/cleaner/layout.tsx").includes('manifest: "/manifest-cleaner.json"'), 'Cleaner layout links manifest "/manifest-cleaner.json"');
 
   // ═══════════════════════════════════════════════════════════════════════════

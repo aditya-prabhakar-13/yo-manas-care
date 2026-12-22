@@ -1,0 +1,8 @@
+/* Hallmark: pantry layout only, .pa- and tokens only. */
+.pa-root{min-height:100dvh;padding-bottom:env(safe-area-inset-bottom)}
+.pa-live{transform:rotate(-1deg);--color-focus:var(--color-ink)}
+.pa-live dt{color:inherit}
+.pa-ref{padding-bottom:var(--space-md);border-bottom:2px dashed;font-size:calc(var(--text-3xl)*1.75)}
+.pa-ended.card{border:var(--dash);background:var(--color-paper-2);box-shadow:none;color:var(--color-muted)}
+.pa-ended .pa-ref{font-size:var(--text-3xl);text-decoration:line-through 4px;border-color:var(--color-rule)}
+.pa-note{display:block;color:var(--color-muted);font-size:var(--text-sm)}

@@ -131,7 +131,8 @@ const file = matches[0];
 const tag = file.replace(/\.sql$/, "");
 const entry = journal.entries.find((e) => e.tag === tag);
 assert(entry !== undefined, `Journal lists the migration tag ${tag}`);
-assert(journal.entries.length === 5, `Journal has 5 entries (has ${journal.entries.length})`);
+assert(entry?.idx === 4, `The cleaning migration is journal idx 4 (is ${entry?.idx})`);
+assert(journal.entries.length >= 5, `Journal has at least 5 entries (has ${journal.entries.length}); the pantry suite pins the exact count`);
 const snapshot = entry
   ? path.join(DRIZZLE_DIR, "meta", `${String(entry.idx).padStart(4, "0")}_snapshot.json`)
   : "";

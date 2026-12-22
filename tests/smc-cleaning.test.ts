@@ -77,6 +77,7 @@ assertDeepEqual(
     { href: "/smc/complaints", label: "Active feed" },
     { href: "/smc/archive", label: "Archive" },
     { href: "/smc/cleaning", label: "Cleaning" },
+    { href: "/smc/pantry", label: "Pantry" },
   ],
   "SMC nav links literal"
 );

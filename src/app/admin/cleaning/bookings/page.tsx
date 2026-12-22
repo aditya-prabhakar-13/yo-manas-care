@@ -160,7 +160,7 @@ export default async function AdminCleaningBookingsPage({
             )}
 
             <p className="muted">
-              {total} bookings found. Page {page} of {totalPages}.
+              {total} {total === 1 ? "booking" : "bookings"} found. Page {page} of {totalPages}.
             </p>
 
             {rows.length === 0 ? (

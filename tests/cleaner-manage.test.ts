@@ -344,6 +344,20 @@ const navSrc = read("src/app/admin/AdminNav.tsx");
 
 console.log("\n4. Admin nav");
 assert(navHas(navSrc, "/admin/cleaning", "Cleaning"), 'NAV_ITEMS has { href: "/admin/cleaning", label: "Cleaning" }');
+assert(navHas(navSrc, "/admin/pantry", "Pantry"), 'NAV_ITEMS has { href: "/admin/pantry", label: "Pantry" }');
+assert(
+  !navHas('const NAV_ITEMS = [\n  { href: "/admin/cleaning", label: "Cleaning" },\n];', "/admin/pantry", "Pantry"),
+  "negative sample: navHas is false for a nav without Pantry"
+);
+{
+  const navSlice = /const NAV_ITEMS\s*=\s*\[([\s\S]*?)\];/.exec(navSrc)?.[1] ?? "";
+  const hrefs = [...navSlice.matchAll(/href:\s*"([^"]+)"/g)].map((m) => m[1]);
+  const cleaningAt = hrefs.indexOf("/admin/cleaning");
+  assert(
+    cleaningAt !== -1 && hrefs[cleaningAt + 1] === "/admin/pantry",
+    `NAV_ITEMS has Pantry right after Cleaning (got ${hrefs.join(", ")})`
+  );
+}
 
 // ─────────────────────────────────────────────────────────────────────────────
 // 5. DESIGN RULES

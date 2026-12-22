@@ -530,7 +530,8 @@ async function runTests() {
   );
 
   // c. Every selector is .cl- prefixed (a stylesheet loaded on a client navigation stays in the document).
-  const nonPrefixedSelectors = (css: string): string[] => {
+  //    (The prefix is a parameter so section 13 can reuse it for pantry.css's .pa- rule.)
+  const nonPrefixedSelectors = (css: string, prefix = ".cl-"): string[] => {
     const flat = css
       .replace(/\/\*[\s\S]*?\*\//g, "")
       .replace(/@(?:media|supports)[^{]*\{/g, "");
@@ -538,7 +539,7 @@ async function runTests() {
     for (const m of flat.matchAll(/([^{}]+)\{[^{}]*\}/g)) {
       for (const sel of m[1].split(",")) {
         const s = sel.trim();
-        if (s && !s.startsWith(".cl-")) out.push(s);
+        if (s && !s.startsWith(prefix)) out.push(s);
       }
     }
     return out;
@@ -834,6 +835,330 @@ async function runTests() {
   assert(
     fakeCleanerHeavy >= CLEANER_BUDGET,
     `Negative sanity: the /cleaner weight plus an extra 24,000-byte file exceeds the 64 KB budget (got: ${fakeCleanerHeavy})`
+  );
+
+  console.log("\n── 13. Boarder /pantry budget (SPEC v4.0 Non-Functional) ───────");
+  // a. pantry.css: route-scoped, small, tokens only, every selector .pa- prefixed.
+  const pantrySegDir = path.join(appDir, "pantry");
+  const pantryCssPath = path.join(pantrySegDir, "pantry.css");
+  assert(fs.existsSync(pantryCssPath), "Route-scoped stylesheet exists at src/app/pantry/pantry.css");
+  const pantryCss = fs.existsSync(pantryCssPath) ? fs.readFileSync(pantryCssPath, "utf8") : "";
+  const pantryCssBytes = fs.existsSync(pantryCssPath) ? fs.statSync(pantryCssPath).size : Infinity;
+  console.log(`     pantry.css size: ${pantryCssBytes} bytes`);
+  assert(pantryCssBytes < 2048, `pantry.css is under 2 KB (<2,048 bytes, actual: ${pantryCssBytes})`);
+  assert(!/@import\b/.test(pantryCss), "pantry.css has no @import");
+  const pantryColours = pantryCss.match(/#[0-9a-fA-F]{3,8}\b|\brgba?\(|\bhsl\(/g) ?? [];
+  assert(pantryColours.length === 0, `pantry.css uses no #hex, rgb(), rgba() or hsl() colour (found: ${pantryColours.join(", ") || "none"})`);
+  const pantryRadii = (pantryCss.match(/border-radius:\s*[^;}]+/g) || []).map((r) => `${r.trim()};`);
+  const invalidPantryRadii = pantryRadii.filter((r) => !/border-radius:\s*(0(px)?|var\(--radius-[a-z]+\))\s*;/.test(r));
+  assert(
+    invalidPantryRadii.length === 0,
+    `Every border-radius in pantry.css is 0 or a --radius-* token (invalid: ${invalidPantryRadii.join(" ") || "none"})`
+  );
+  const badPantrySelectors = nonPrefixedSelectors(pantryCss, ".pa-");
+  assert(
+    pantryCss.length > 0 && badPantrySelectors.length === 0,
+    `Every pantry.css selector starts with .pa- (non-prefixed: ${badPantrySelectors.join(", ") || "none"})`
+  );
+  const samplePaBad = nonPrefixedSelectors(".pa-a{x:y}.cl-root,.pa-b{x:y}body{x:y}", ".pa-");
+  assert(
+    JSON.stringify(samplePaBad) === JSON.stringify([".cl-root", "body"]),
+    `Negative sanity: nonPrefixedSelectors(".pa-") flags [".cl-root", "body"] (got: ${JSON.stringify(samplePaBad)})`
+  );
+
+  // b. Only the pantry layout imports pantry.css; never the root layout.
+  const pantryCssImporters = (files: Array<{ file: string; src: string }>): string[] =>
+    files
+      .filter((f) => /\bimport\s+(?:[^"';]*\bfrom\s+)?["'][^"']*pantry\.css["']/.test(f.src))
+      .map((f) => f.file);
+  const PANTRY_CSS_IMPORTERS = ["src/app/pantry/layout.tsx"];
+  const disallowedPantryImporters = (found: string[]) => found.filter((f) => !PANTRY_CSS_IMPORTERS.includes(f));
+  const pantryImporters = pantryCssImporters(srcFiles);
+  console.log(`     pantry.css importers: ${pantryImporters.join(", ") || "none"}`);
+  assert(
+    JSON.stringify(pantryImporters) === JSON.stringify(PANTRY_CSS_IMPORTERS),
+    `pantry.css is imported only by src/app/pantry/layout.tsx (got: ${JSON.stringify(pantryImporters)})`
+  );
+  assert(!pantryImporters.includes("src/app/layout.tsx"), "The root layout does not import pantry.css");
+  const fakePantryBad = disallowedPantryImporters(
+    pantryCssImporters([...srcFiles, { file: "src/app/layout.tsx", src: 'import "./pantry/pantry.css";' }])
+  );
+  assert(
+    JSON.stringify(fakePantryBad) === JSON.stringify(["src/app/layout.tsx"]),
+    `Negative sanity: a fake root-layout import of pantry.css is reported as disallowed (got: ${JSON.stringify(fakePantryBad)})`
+  );
+
+  // c. Server components only; the one client module the segment may import is CleanerLiveRefresh.
+  const PANTRY_ALLOWED_CLIENT = path.join(process.cwd(), "src", "components", "cleaner", "CleanerLiveRefresh.tsx");
+  const pantryClientImports = (file: string, src: string): { client: string[]; unresolved: string[] } => {
+    const client: string[] = [];
+    const unresolved: string[] = [];
+    for (const spec of allImportSpecs(src)) {
+      if (!spec.startsWith("@/") && !spec.startsWith(".")) continue;
+      const resolved = resolveLocalSpec(file, spec);
+      if (resolved === null) unresolved.push(spec);
+      else if (resolved !== PANTRY_ALLOWED_CLIENT && hasUseClient(fs.readFileSync(resolved, "utf8"))) client.push(spec);
+    }
+    return { client, unresolved };
+  };
+  const pantrySegFiles = listFiles(pantrySegDir);
+  console.log(`     /pantry segment files: ${pantrySegFiles.map(rel).join(", ") || "none"}`);
+  assert(pantrySegFiles.length >= 2, `The /pantry segment has a page and a layout (files: ${pantrySegFiles.length})`);
+  for (const file of pantrySegFiles.filter((f) => /\.tsx?$/.test(f))) {
+    const src = fs.readFileSync(file, "utf8");
+    assert(!hasUseClient(src), `${rel(file)} has no "use client" directive`);
+    assert(!/<script\b/.test(src), `${rel(file)} has no <script tag`);
+    const imports = pantryClientImports(file, src);
+    assert(imports.unresolved.length === 0, `All ${rel(file)} local imports resolve (unresolved: ${imports.unresolved.join(", ") || "none"})`);
+    assert(
+      imports.client.length === 0,
+      `${rel(file)} imports no client module but CleanerLiveRefresh (client imports: ${imports.client.join(", ") || "none"})`
+    );
+  }
+  const pantryPagePath = path.join(pantrySegDir, "page.tsx");
+  const pantryPageSrc = fs.existsSync(pantryPagePath) ? fs.readFileSync(pantryPagePath, "utf8") : "";
+  assert(
+    allImportSpecs(pantryPageSrc).includes("@/components/cleaner/CleanerLiveRefresh"),
+    'src/app/pantry/page.tsx imports "@/components/cleaner/CleanerLiveRefresh" (the 20 s refresh)'
+  );
+  const fakeClient = pantryClientImports(
+    pantryPagePath,
+    'import { CreateCleanerModal } from "@/app/admin/cleaning/CreateCleanerModal";\nimport { CleanerLiveRefresh } from "@/components/cleaner/CleanerLiveRefresh";'
+  );
+  assert(
+    JSON.stringify(fakeClient.client) === JSON.stringify(["@/app/admin/cleaning/CreateCleanerModal"]),
+    `Negative sanity: a fake import of the CreateCleanerModal client file is flagged, CleanerLiveRefresh is not (got: ${JSON.stringify(fakeClient.client)})`
+  );
+
+  // d. Per-route weight: font + globals.css + pantry.css + CleanerLiveRefresh + the layouts on the
+  //    route's path + its page + every relative import inside src/app/pantry it reaches, transitively.
+  //    pantry.css is counted once above, so .css specs are not followed. Server-only @/ modules never ship.
+  const inPantrySeg = (file: string) => {
+    const r = path.relative(pantrySegDir, file);
+    return r !== "" && !r.startsWith("..") && !path.isAbsolute(r);
+  };
+  const pantryRouteFiles = (pagePath: string, fake?: { src: string }): string[] => {
+    const readSrc = (f: string) => (fake && f === pagePath ? fake.src : fs.readFileSync(f, "utf8"));
+    const layouts: string[] = [];
+    const parts = path.relative(pantrySegDir, path.dirname(pagePath)).split(path.sep).filter(Boolean);
+    for (let i = 0; i <= parts.length; i++) {
+      const layout = path.join(pantrySegDir, ...parts.slice(0, i), "layout.tsx");
+      if (fs.existsSync(layout)) layouts.push(layout);
+    }
+    const out = [...layouts, pagePath];
+    const queue = [...out];
+    while (queue.length > 0) {
+      const file = queue.shift() as string;
+      for (const spec of allImportSpecs(readSrc(file))) {
+        if (!spec.startsWith(".") || spec.endsWith(".css")) continue;
+        const resolved = resolveLocalSpec(file, spec);
+        if (resolved !== null && inPantrySeg(resolved) && !out.includes(resolved)) {
+          out.push(resolved);
+          queue.push(resolved);
+        }
+      }
+    }
+    return out;
+  };
+  const pantryWeight = (sizes: number[]) =>
+    fontSizeBytes + cssBytes + pantryCssBytes + refreshBytes + sizes.reduce((sum, n) => sum + n, 0);
+  const pantryRouteOf = (pagePath: string) => {
+    const r = path.relative(pantrySegDir, path.dirname(pagePath)).split(path.sep).filter(Boolean).join("/");
+    return r ? `/pantry/${r}` : "/pantry";
+  };
+  const pantryPages = pantrySegFiles.filter((f) => path.basename(f) === "page.tsx");
+  assert(pantryPages.includes(pantryPagePath), "src/app/pantry/page.tsx is one of the discovered /pantry routes");
+  const pantryReached = new Set<string>();
+  const pantryRoutes: Array<{ route: string; bytes: number; files: string[] }> = [];
+  for (const pagePath of pantryPages) {
+    const files = pantryRouteFiles(pagePath);
+    files.forEach((f) => pantryReached.add(f));
+    const bytes = pantryWeight(files.map((f) => fs.statSync(f).size));
+    const route = pantryRouteOf(pagePath);
+    pantryRoutes.push({ route, bytes, files });
+    const names = files.map((f) => path.relative(pantrySegDir, f).split(path.sep).join("/")).join(", ");
+    console.log(
+      `     ${route} critical weight: ${(bytes / 1024).toFixed(2)} KB (${bytes} bytes; route files ${names} + pantry.css ${pantryCssBytes} + CleanerLiveRefresh ${refreshBytes})`
+    );
+    assert(
+      bytes < 50 * 1024,
+      `${route} font + globals.css + pantry.css + CleanerLiveRefresh + route files under 50 KB (<51,200 bytes, actual: ${bytes})`
+    );
+  }
+  const pantryOrphans = (files: string[], reachedFiles: Set<string>) =>
+    files.filter((f) => !["page.tsx", "layout.tsx", "pantry.css"].includes(path.basename(f)) && !reachedFiles.has(f));
+  const pantryOrphanList = pantryOrphans(pantrySegFiles, pantryReached);
+  assert(
+    pantryOrphanList.length === 0,
+    `Every /pantry segment file is a page, a layout, pantry.css or imported by a route (orphans: ${pantryOrphanList.map(rel).join(", ") || "none"})`
+  );
+
+  // e. Negative sanity checks.
+  const pantryMain = pantryRoutes.find((r) => r.route === "/pantry");
+  assert(pantryMain !== undefined, "The /pantry route was weighed");
+  const fakePantryHeavy = (pantryMain?.bytes ?? 0) + 12000;
+  assert(
+    fakePantryHeavy >= 50 * 1024,
+    `Negative sanity: the /pantry weight plus an extra 12,000-byte import exceeds the budget (got: ${fakePantryHeavy})`
+  );
+  const pantryUnused = path.join(pantrySegDir, "Unused.tsx");
+  const fakePantryOrphans = pantryOrphans([...pantrySegFiles, pantryUnused], pantryReached).map(rel);
+  assert(
+    JSON.stringify(fakePantryOrphans) === JSON.stringify(["src/app/pantry/Unused.tsx"]),
+    `Negative sanity: an unimported sibling is reported as an orphan (got: ${JSON.stringify(fakePantryOrphans)})`
+  );
+  const fakePantryPage = path.join(pantrySegDir, "fake", "page.tsx");
+  const fakePantryFiles = pantryRouteFiles(fakePantryPage, { src: 'import { ConfirmDialog } from "../ConfirmDialog";\n' }).map(rel);
+  assert(
+    fakePantryFiles.includes("src/app/pantry/ConfirmDialog.tsx") && fakePantryFiles.includes("src/app/pantry/layout.tsx"),
+    `Negative sanity: a fake route importing ../ConfirmDialog counts ConfirmDialog.tsx and the pantry layout (got: ${fakePantryFiles.join(", ")})`
+  );
+  assert(
+    !fakePantryFiles.includes("src/app/pantry/PantryHistory.tsx"),
+    `Negative sanity: a sibling the fake route does not import (PantryHistory.tsx) is not counted (got: ${fakePantryFiles.join(", ")})`
+  );
+
+  // f. globals.css stays inside its budget and holds no pantry classes.
+  assert(cssBytes < 20000, `globals.css is still under 20,000 bytes (actual: ${cssBytes})`);
+  assert(!cssContent.includes(".pa-"), "globals.css contains no .pa- pantry classes");
+
+  console.log("\n── 14. Staff pantry pages budget (SPEC v4.0 Non-Functional) ────");
+  // a. No stylesheet for the staff pages: global classes only. pantry.css stays the boarder segment's.
+  const staffPantryDirs = [
+    path.join(appDir, "smc", "pantry"),
+    path.join(appDir, "admin", "pantry"),
+    path.join(process.cwd(), "src", "components", "pantry"),
+  ];
+  const staffCompDir = staffPantryDirs[2];
+  const staffPantryFiles = staffPantryDirs.flatMap((d) => listFiles(d));
+  console.log(`     staff pantry files: ${staffPantryFiles.map(rel).join(", ") || "none"}`);
+  assert(
+    staffPantryFiles.length === 12,
+    `The staff pantry folders hold 6 pages (status and history per role, admin availability and audit) and 6 components (files: ${staffPantryFiles.length})`
+  );
+  const staffCss = staffPantryFiles.filter((f) => f.endsWith(".css")).map(rel);
+  assert(staffCss.length === 0, `No stylesheet in src/app/smc/pantry, src/app/admin/pantry or src/components/pantry (found: ${staffCss.join(", ") || "none"})`);
+  const staffImporters = pantryCssImporters(srcFiles);
+  assert(
+    JSON.stringify(staffImporters) === JSON.stringify(["src/app/pantry/layout.tsx"]),
+    `pantry.css importers are still exactly ["src/app/pantry/layout.tsx"] (got: ${JSON.stringify(staffImporters)})`
+  );
+  assert(cssBytes < 20000, `globals.css is still under 20,000 bytes (actual: ${cssBytes})`);
+  assert(!cssContent.includes(".pa-") && !cssContent.includes(".ps-"), "globals.css contains no .pa- or .ps- pantry classes");
+
+  // b. Server components only; the one client module the staff pages reach is CleanerLiveRefresh.
+  const STAFF_ALLOWED_CLIENT = ["@/components/cleaner/CleanerLiveRefresh"];
+  const staffImportsOf = (file: string, src: string): { client: string[]; unresolved: string[] } => {
+    const client: string[] = [];
+    const unresolved: string[] = [];
+    for (const spec of allImportSpecs(src)) {
+      if (!spec.startsWith("@/") && !spec.startsWith(".")) continue;
+      const resolved = resolveLocalSpec(file, spec);
+      if (resolved === null) unresolved.push(spec);
+      else if (hasUseClient(fs.readFileSync(resolved, "utf8")) && !client.includes(spec)) client.push(spec);
+    }
+    return { client, unresolved };
+  };
+  const staffClientSpecs = new Set<string>();
+  for (const file of staffPantryFiles.filter((f) => /\.tsx?$/.test(f))) {
+    const src = fs.readFileSync(file, "utf8");
+    assert(!hasUseClient(src), `${rel(file)} has no "use client" directive`);
+    assert(!/<script\b/.test(src), `${rel(file)} has no <script tag`);
+    const imports = staffImportsOf(file, src);
+    assert(imports.unresolved.length === 0, `All ${rel(file)} local imports resolve (unresolved: ${imports.unresolved.join(", ") || "none"})`);
+    imports.client.forEach((s) => staffClientSpecs.add(s));
+  }
+  assert(
+    JSON.stringify([...staffClientSpecs]) === JSON.stringify(STAFF_ALLOWED_CLIENT),
+    `The only client import of the staff pantry files is ${STAFF_ALLOWED_CLIENT[0]} (got: ${JSON.stringify([...staffClientSpecs])})`
+  );
+  const staffAdminPage = path.join(staffPantryDirs[1], "page.tsx");
+  const fakeStaffClient = staffImportsOf(
+    staffAdminPage,
+    'import { CreateCleanerModal } from "@/app/admin/cleaning/CreateCleanerModal";\nimport { CleanerLiveRefresh } from "@/components/cleaner/CleanerLiveRefresh";'
+  ).client.filter((s) => !STAFF_ALLOWED_CLIENT.includes(s));
+  assert(
+    JSON.stringify(fakeStaffClient) === JSON.stringify(["@/app/admin/cleaning/CreateCleanerModal"]),
+    `Negative sanity: a fake import of the CreateCleanerModal client file is flagged (got: ${JSON.stringify(fakeStaffClient)})`
+  );
+
+  // c. Per-route weight: font + globals.css + the page + every src/components/pantry file it reaches
+  //    (transitively) + CleanerLiveRefresh. Shared navs (TopBar, AdminNav) are not counted, as in section 13.
+  const inStaffComp = (file: string) => {
+    const r = path.relative(staffCompDir, file);
+    return r !== "" && !r.startsWith("..") && !path.isAbsolute(r);
+  };
+  const staffRouteFiles = (pagePath: string, fake?: { src: string }): string[] => {
+    const readSrc = (f: string) => (fake && f === pagePath ? fake.src : fs.readFileSync(f, "utf8"));
+    const out = [pagePath];
+    const queue = [pagePath];
+    while (queue.length > 0) {
+      const file = queue.shift() as string;
+      for (const spec of allImportSpecs(readSrc(file))) {
+        if (!spec.startsWith("@/components/pantry/") && !spec.startsWith(".")) continue;
+        const resolved = resolveLocalSpec(file, spec);
+        if (resolved !== null && inStaffComp(resolved) && !out.includes(resolved)) {
+          out.push(resolved);
+          queue.push(resolved);
+        }
+      }
+    }
+    return out;
+  };
+  const staffRoutes = [
+    { route: "/smc/pantry", page: path.join(staffPantryDirs[0], "page.tsx") },
+    { route: "/admin/pantry", page: staffAdminPage },
+    { route: "/smc/pantry/history", page: path.join(staffPantryDirs[0], "history", "page.tsx") },
+    { route: "/admin/pantry/history", page: path.join(staffPantryDirs[1], "history", "page.tsx") },
+    { route: "/admin/pantry/availability", page: path.join(staffPantryDirs[1], "availability", "page.tsx") },
+    { route: "/admin/pantry/audit", page: path.join(staffPantryDirs[1], "audit", "page.tsx") },
+  ];
+  const staffReached = new Set<string>();
+  const staffWeights: Record<string, number> = {};
+  for (const r of staffRoutes) {
+    assert(fs.existsSync(r.page), `${r.route} page exists at ${rel(r.page)}`);
+    if (!fs.existsSync(r.page)) continue;
+    const files = staffRouteFiles(r.page);
+    files.forEach((f) => staffReached.add(f));
+    const bytes = fontSizeBytes + cssBytes + refreshBytes + files.reduce((sum, f) => sum + fs.statSync(f).size, 0);
+    staffWeights[r.route] = bytes;
+    console.log(
+      `     ${r.route} critical weight: ${(bytes / 1024).toFixed(2)} KB (${bytes} bytes; route files ${files.map(rel).join(", ")} + CleanerLiveRefresh ${refreshBytes})`
+    );
+    assert(bytes < 50 * 1024, `${r.route} font + globals.css + CleanerLiveRefresh + route files under 50 KB (<51,200 bytes, actual: ${bytes})`);
+  }
+  const staffComponents = listFiles(staffCompDir);
+  const staffOrphans = (files: string[], reached: Set<string>) => files.filter((f) => !reached.has(f)).map(rel);
+  const staffOrphanList = staffOrphans(staffComponents, staffReached);
+  assert(
+    staffComponents.length > 0 && staffOrphanList.length === 0,
+    `Every src/components/pantry file is reached by a staff route (orphans: ${staffOrphanList.join(", ") || "none"})`
+  );
+
+  // d. Negative sanity checks.
+  const fakeStaffHeavy = (staffWeights["/admin/pantry"] ?? 0) + 12000;
+  assert(
+    fakeStaffHeavy >= 50 * 1024,
+    `Negative sanity: the /admin/pantry weight plus an extra 12,000-byte import exceeds the budget (got: ${fakeStaffHeavy})`
+  );
+  const fakeStaffOrphans = staffOrphans([...staffComponents, path.join(staffCompDir, "Unused.tsx")], staffReached);
+  assert(
+    JSON.stringify(fakeStaffOrphans) === JSON.stringify(["src/components/pantry/Unused.tsx"]),
+    `Negative sanity: an unimported src/components/pantry/Unused.tsx is reported as an orphan (got: ${JSON.stringify(fakeStaffOrphans)})`
+  );
+  const fakeStaffFiles = staffRouteFiles(path.join(appDir, "smc", "pantry", "fake", "page.tsx"), {
+    src: 'import { PantryStatusPanel } from "@/components/pantry/PantryStatusPanel";\n',
+  }).map(rel);
+  assert(
+    fakeStaffFiles.includes("src/components/pantry/PantryStatusPanel.tsx") && !fakeStaffFiles.includes("src/components/pantry/PantryStaffDialog.tsx"),
+    `Negative sanity: a fake page importing only PantryStatusPanel does not count PantryStaffDialog.tsx (got: ${fakeStaffFiles.join(", ")})`
+  );
+  const fakePagerFiles = staffRouteFiles(path.join(appDir, "smc", "pantry", "history", "fake", "page.tsx"), {
+    src: 'import { PantryPager } from "@/components/pantry/PantryPager";\n',
+  }).map(rel);
+  assert(
+    fakePagerFiles.includes("src/components/pantry/PantryPager.tsx") && !fakePagerFiles.includes("src/components/pantry/PantryHistoryTable.tsx"),
+    `Negative sanity: a fake page importing only PantryPager does not count PantryHistoryTable.tsx (got: ${fakePagerFiles.join(", ")})`
   );
 
   console.log("\n═══════════════════════════════════════════════════════");

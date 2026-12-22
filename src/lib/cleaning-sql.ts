@@ -696,6 +696,7 @@ const RECIPIENT_COLUMN: Record<NotificationRecipient, SQL> = {
 /**
  * Mark one recipient's unread notifications read, up to and including
  * `upToId` (what the page showed). Returns the ids marked.
+ * Scoped to cleaning rows so it never marks pantry notifications read (ADR-v4-01, v4.0 Plan 1.4).
  */
 export function buildMarkNotificationsReadSql({
   recipient,
@@ -720,7 +721,7 @@ export function buildMarkNotificationsReadSql({
   const nowIso = now.toISOString();
 
   return sql`UPDATE "notifications" n SET "read_at" = ${nowIso}::timestamp
-WHERE n."recipient_type" = ${recipient}::varchar AND ${RECIPIENT_COLUMN[recipient]} = ${recipientId}::integer AND n."read_at" IS NULL AND n."id" <= ${upToId}::integer
+WHERE n."recipient_type" = ${recipient}::varchar AND ${RECIPIENT_COLUMN[recipient]} = ${recipientId}::integer AND n."request_id" IS NOT NULL AND n."read_at" IS NULL AND n."id" <= ${upToId}::integer
 RETURNING n."id"`;
 }
 

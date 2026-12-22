@@ -328,10 +328,19 @@ for (const copy of [
   "No bookings match these filters.",
   "No bookings yet.",
   "All room cleaning bookings and their history.",
-  "bookings found. Page",
+  "found. Page",
 ]) {
   assert(OVERVIEW_RAW.includes(copy), `copy: "${copy}"`);
 }
+/** "1 booking found", "N bookings found": singular for exactly one result. */
+function foundCountOk(src: string): boolean {
+  return src.includes('{total} {total === 1 ? "booking" : "bookings"} found. Page {page} of {totalPages}.');
+}
+assert(foundCountOk(OVERVIEW_RAW), 'found line says "1 booking found" for one result and "N bookings found" otherwise');
+assert(
+  !foundCountOk(OVERVIEW_RAW.replace('{total} {total === 1 ? "booking" : "bookings"} found.', "{total} bookings found.")),
+  'negative: the old "{total} bookings found." literal is flagged'
+);
 assert(/alert alert-error" role="status"/.test(OVERVIEW_RAW) && /ignored\.join\(", "\)/.test(OVERVIEW_RAW), "ignored notice lists the field names");
 assert(/adminStatusLabel\(r\.status, r\.slotStart, now\)/.test(OVERVIEW), "row status via adminStatusLabel (Delayed derived)");
 assert(/tag tag-lime/.test(OVERVIEW_RAW) && /tag tag-error/.test(OVERVIEW_RAW), "status tags: lime for completed, error for ended badly");

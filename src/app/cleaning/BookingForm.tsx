@@ -34,7 +34,7 @@ export function BookingForm({
       ) : (
         <form action={bookCleaningSlotAction} className="form">
           {days.map((day) => (
-            <fieldset key={day.date} className="cl-day">
+            <fieldset key={day.date} className="cl-day cl-pick">
               <legend>{day.label}</legend>
               <div className="seg">
                 {day.slots.map((s) => (
